@@ -150,9 +150,7 @@ pub fn diff(
                 }
 
                 // Re download file if there is only one chunk and it changed
-                if let ([nf_chunk], [of_chunk]) =
-                    (nf.chunks().as_slice(), of.chunks().as_slice())
-                {
+                if let ([nf_chunk], [of_chunk]) = (nf.chunks().as_slice(), of.chunks().as_slice()) {
                     if nf_chunk.md5() == of_chunk.md5() {
                         final_download.remove(new_path);
                         continue;

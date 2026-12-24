@@ -281,12 +281,10 @@ impl Core {
     /// Get manifest for the build obtained with [`Core::get_builds`]
     pub async fn get_manifest(&self, build: &Build) -> Result<Manifest, errors::Error> {
         for endpoint in build.urls() {
-            let Ok(endpoint_url) = crate::utils::validate_gog_https_url(endpoint.url())
-            else {
+            let Ok(endpoint_url) = crate::utils::validate_gog_https_url(endpoint.url()) else {
                 continue;
             };
-            let response =
-                reqwest_exponential_backoff(self.reqwest_client.get(endpoint_url)).await;
+            let response = reqwest_exponential_backoff(self.reqwest_client.get(endpoint_url)).await;
             if let Ok(res) = response {
                 if res.status().as_u16() != 200 {
                     continue;

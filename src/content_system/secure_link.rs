@@ -16,14 +16,10 @@ pub struct SecureLinkResponse {
     urls: Vec<Endpoint>,
 }
 
-fn require_endpoints(
-    endpoints: Vec<Endpoint>,
-) -> Result<Vec<Endpoint>, crate::Error> {
+fn require_endpoints(endpoints: Vec<Endpoint>) -> Result<Vec<Endpoint>, crate::Error> {
     let endpoints: Vec<Endpoint> = endpoints
         .into_iter()
-        .filter(|endpoint| {
-            validate_gog_https_url(&assemble_url(endpoint, "main.bin")).is_ok()
-        })
+        .filter(|endpoint| validate_gog_https_url(&assemble_url(endpoint, "main.bin")).is_ok())
         .collect();
     if endpoints.is_empty() {
         return Err(not_ready_error(
@@ -153,8 +149,7 @@ mod tests {
 
     #[test]
     fn secure_link_url_encodes_query_and_rejects_bad_product() {
-        let url =
-            super::secure_link_url(1, "1207658924", "/windows/1&root=/evil", "").unwrap();
+        let url = super::secure_link_url(1, "1207658924", "/windows/1&root=/evil", "").unwrap();
         assert_eq!(url.path(), "/products/1207658924/secure_link");
         let query = url.query().unwrap();
         assert!(query.contains("path=%2Fwindows%2F1%26root%3D%2Fevil"));

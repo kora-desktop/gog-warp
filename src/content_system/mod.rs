@@ -80,8 +80,7 @@ pub async fn custom_eula(
     language_code: Option<String>,
 ) -> Option<String> {
     let language_code = language_code.unwrap_or(String::from("en-US"));
-    let Some((custom_eula_url, game_eula_url)) =
-        eula_urls(product_id, platform, &language_code)
+    let Some((custom_eula_url, game_eula_url)) = eula_urls(product_id, platform, &language_code)
     else {
         return None;
     };

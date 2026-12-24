@@ -60,9 +60,7 @@ impl FileList {
     ) -> Result<(), crate::errors::Error> {
         if let Some(sfc) = &sfc {
             if sfc.chunks().is_empty() {
-                return Err(invalid_manifest(
-                    "empty small files container".to_string(),
-                ));
+                return Err(invalid_manifest("empty small files container".to_string()));
             }
             for chunk in sfc.chunks() {
                 validate_chunk(chunk)?;
@@ -550,7 +548,9 @@ fn validate_link_target(link_path: &str, target: &str) -> Result<(), crate::erro
     }
     let normalized = target.replace('\\', "/");
     if normalized.starts_with('/') {
-        return Err(invalid_manifest(format!("absolute link target: {target:?}")));
+        return Err(invalid_manifest(format!(
+            "absolute link target: {target:?}"
+        )));
     }
     let bytes = normalized.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -668,8 +668,7 @@ mod validate_tests {
 
     #[test]
     fn empty_sfc_rejected() {
-        let sfc: v2::SmallFilesContainer =
-            serde_json::from_str(r#"{"chunks":[]}"#).unwrap();
+        let sfc: v2::SmallFilesContainer = serde_json::from_str(r#"{"chunks":[]}"#).unwrap();
         let mut list = FileList::try_new("123".to_string(), Vec::new()).unwrap();
         assert!(list.set_sfc(Some(sfc)).is_err());
     }
