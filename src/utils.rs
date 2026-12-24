@@ -17,6 +17,30 @@ pub fn hash_to_galaxy_path(hash: &str) -> String {
     format!("{}/{}/{}", &hash[0..2], &hash[2..4], hash)
 }
 
+pub fn append_path_suffix(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    std::path::PathBuf::from(os)
+}
+
+pub const MAX_SFC_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn checked_sfc_entry_size(size: u64) -> Result<usize, crate::errors::Error> {
+    let size = usize::try_from(size).map_err(|_| {
+        crate::errors::io_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "SFC entry size overflows usize",
+        ))
+    })?;
+    if size > MAX_SFC_ENTRY_BYTES {
+        return Err(crate::errors::io_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "SFC entry size exceeds limit",
+        )));
+    }
+    Ok(size)
+}
+
 pub fn try_hash_to_galaxy_path(hash: &str) -> Result<String, crate::errors::Error> {
     if hash.len() < 4 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(crate::errors::Error::new(
@@ -185,6 +209,27 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn append_path_suffix_handles_non_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+
+        let raw = Path::new(OsStr::from_bytes(b"/tmp/game\xffdir/file"));
+        let suffixed = append_path_suffix(raw, ".download");
+        assert_eq!(
+            suffixed.as_os_str().as_bytes(),
+            b"/tmp/game\xffdir/file.download"
+        );
+    }
+
+    #[test]
+    fn checked_sfc_entry_size_enforces_cap() {
+        assert_eq!(checked_sfc_entry_size(1024).unwrap(), 1024);
+        assert!(checked_sfc_entry_size((MAX_SFC_ENTRY_BYTES as u64) + 1).is_err());
+    }
+
     #[test]
     fn try_hash_rejects_short_or_non_ascii() {
         assert!(try_hash_to_galaxy_path("abc").is_err());
@@ -212,7 +257,9 @@ mod tests {
 
     #[test]
     fn gog_url_validation() {
-        assert!(validate_gog_https_url("https://content-system.gog.com/products/1/patches/x").is_ok());
+        assert!(
+            validate_gog_https_url("https://content-system.gog.com/products/1/patches/x").is_ok()
+        );
         assert!(validate_gog_https_url("https://gog.com/game/x").is_ok());
         assert!(validate_gog_https_url("http://content-system.gog.com/x").is_err());
         assert!(validate_gog_https_url("https://evilgog.com/x").is_err());

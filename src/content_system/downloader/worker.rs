@@ -29,10 +29,7 @@ use super::progress::{load_chunk_state, write_chunk_state, WorkerUpdate};
 const BUFFER_SIZE: usize = 256 * 1024;
 const MAX_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 
-fn validate_chunk_sizes(
-    size: i64,
-    compressed_size: i64,
-) -> Result<(usize, usize), crate::Error> {
+fn validate_chunk_sizes(size: i64, compressed_size: i64) -> Result<(usize, usize), crate::Error> {
     let size = usize::try_from(size).map_err(|_| not_ready_error("invalid chunk size"))?;
     if size > MAX_CHUNK_BYTES {
         return Err(not_ready_error("chunk size exceeds limit"));
@@ -70,7 +67,7 @@ pub async fn v1(
     } else {
         return Ok(());
     };
-    let download_path = format!("{}.download", destination_path.to_str().unwrap());
+    let download_path = crate::utils::append_path_suffix(&destination_path, ".download");
     let Some(endpoint) = endpoints.first() else {
         return Err(not_ready_error("no endpoints for download"));
     };
@@ -152,8 +149,8 @@ pub async fn v2(
         _ => return Ok(()),
     };
 
-    let download_path = format!("{}.download", destination_path.to_str().unwrap());
-    let state_path = format!("{}.state", destination_path.to_str().unwrap());
+    let download_path = crate::utils::append_path_suffix(&destination_path, ".download");
+    let state_path = crate::utils::append_path_suffix(&destination_path, ".state");
 
     let mut file_handle = OpenOptions::new()
         .write(true)
@@ -230,8 +227,7 @@ pub async fn v2(
                     return Err(not_ready_error("decompressed chunk size mismatch"));
                 }
 
-                let _ =
-                    result_report.send(WorkerUpdate::Download(compressed_size));
+                let _ = result_report.send(WorkerUpdate::Download(compressed_size));
                 Ok((buffer, index, chunk_offset))
             })
             .await

@@ -111,9 +111,8 @@ pub fn patch_file(
                 _ => {
                     let msg = if !stream.inner.msg.is_null() {
                         unsafe { std::ffi::CStr::from_ptr(stream.inner.msg) }
-                            .to_str()
-                            .unwrap()
-                            .to_string()
+                            .to_string_lossy()
+                            .into_owned()
                     } else {
                         String::new()
                     };

@@ -34,9 +34,10 @@ async fn endpoints_for(
     product_id: &str,
 ) -> Result<Vec<Endpoint>, Error> {
     let secure_links = secure_links.lock().await;
-    let endpoints = secure_links.get(product_id).cloned().ok_or_else(|| {
-        not_ready_error(&format!("no secure link for product {product_id}"))
-    })?;
+    let endpoints = secure_links
+        .get(product_id)
+        .cloned()
+        .ok_or_else(|| not_ready_error(&format!("no secure link for product {product_id}")))?;
     if endpoints.is_empty() {
         return Err(not_ready_error(&format!(
             "secure link for product {product_id} has no endpoints"
@@ -385,7 +386,9 @@ impl Downloader {
     /// Return space required for operation to complete, takes in account pre-allocated files
     /// You should check if you have enough space before calling `download`
     pub async fn get_required_space(&mut self) -> Result<i64, Error> {
-        let report = self.download_report.take().unwrap();
+        let report = self.download_report.as_ref().ok_or_else(|| {
+            not_ready_error("download not ready, did you forget Downloader::prepare()?")
+        })?;
         let mut size_total: i64 = 0;
         // Since we want to allow the game to be playable after pausing the update
         // we are not subtracting deleted files sizes
@@ -393,11 +396,16 @@ impl Downloader {
             if let Some(sfc) = &list.sfc {
                 let file_root =
                     self.get_file_root(false, list.is_global_dependency, &list.product_id, false);
-                let chunk = sfc.chunks().first().unwrap();
+                let chunk = sfc.chunks().first().ok_or_else(|| {
+                    io_error(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Empty SFC chunk list",
+                    ))
+                })?;
                 let file_path = file_root.join(chunk.md5());
                 let status = self.get_file_status(&file_path).await;
                 if matches!(status, progress::DownloadFileStatus::NotInitialized) {
-                    size_total += sfc.chunks().first().unwrap().size();
+                    size_total += chunk.size();
                 }
             }
             for entry in &list.files {
@@ -428,7 +436,6 @@ impl Downloader {
             }
         }
 
-        self.download_report = Some(report);
         Ok(size_total)
     }
 
@@ -458,7 +465,7 @@ impl Downloader {
         if path.exists() {
             return progress::DownloadFileStatus::Done;
         }
-        let state_file = format!("{}.state", path.to_str().unwrap());
+        let state_file = crate::utils::append_path_suffix(&path, ".state");
         let state_file_path = PathBuf::from(&state_file);
 
         if state_file_path.exists() {
@@ -468,14 +475,14 @@ impl Downloader {
             }
         }
 
-        let allocation_file = format!("{}.download", path.to_str().unwrap());
+        let allocation_file = crate::utils::append_path_suffix(&path, ".download");
         let allocation_file = PathBuf::from(allocation_file);
 
         if allocation_file.exists() {
             progress::DownloadFileStatus::Allocated
         } else {
-            let diff_file = format!("{}.diff", path.to_str().unwrap());
-            let download_diff_file = format!("{}.diff.download", path.to_str().unwrap());
+            let diff_file = crate::utils::append_path_suffix(&path, ".diff");
+            let download_diff_file = crate::utils::append_path_suffix(&path, ".diff.download");
             let diff_file = PathBuf::from(diff_file);
             let download_diff_file = PathBuf::from(download_diff_file);
             if diff_file.exists() {
@@ -579,9 +586,11 @@ impl Downloader {
 
         let report = if should_verify {
             log::debug!("Verifying download state");
-            self.update_state().await
+            self.update_state().await?
         } else {
-            self.download_report.clone().unwrap()
+            self.download_report.clone().ok_or_else(|| {
+                not_ready_error("download not ready, did you forget Downloader::prepare()?")
+            })?
         };
         let mut new_symlinks: Vec<(String, String)> = Vec::new();
         let mut ready_files: HashSet<String> = HashSet::new();
@@ -600,7 +609,12 @@ impl Downloader {
                 if sfc.chunks().len() != 1 {
                     log::warn!("sfc chunk count != 1");
                 }
-                let chunk = sfc.chunks().first().unwrap();
+                let chunk = sfc.chunks().first().ok_or_else(|| {
+                    io_error(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Empty SFC chunk list",
+                    ))
+                })?;
                 let install_root = self.get_file_root(
                     false,
                     file_list.is_global_dependency,
@@ -614,7 +628,8 @@ impl Downloader {
                 match self.get_file_status(&file_path).await {
                     progress::DownloadFileStatus::NotInitialized
                     | progress::DownloadFileStatus::Allocated => {
-                        let download_path = format!("{}.download", file_path.to_str().unwrap());
+                        let download_path =
+                            crate::utils::append_path_suffix(&file_path, ".download");
                         let file_handle = fs::OpenOptions::new()
                             .create(true)
                             .truncate(false)
@@ -650,7 +665,9 @@ impl Downloader {
                     continue;
                 }
 
-                let file_parent = file_path.parent().unwrap();
+                let file_parent = file_path
+                    .parent()
+                    .ok_or_else(|| not_ready_error("install path has no parent directory"))?;
                 if !file_parent.exists() {
                     fs::create_dir_all(&file_parent).await.map_err(io_error)?;
                 }
@@ -691,7 +708,12 @@ impl Downloader {
                                 true,
                             );
                             let link_path = link_root.join(link_path);
-                            let link_path = link_path.to_str().unwrap();
+                            let link_path = link_path.to_str().ok_or_else(|| {
+                                io_error(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "Symlink path is not valid UTF-8",
+                                ))
+                            })?;
                             new_symlinks.push((link_path.to_owned(), target_path.to_owned()));
                         }
 
@@ -704,7 +726,8 @@ impl Downloader {
                 match self.get_file_status(&file_path).await {
                     progress::DownloadFileStatus::NotInitialized
                     | progress::DownloadFileStatus::Allocated => {
-                        let allocation_file = format!("{}.download", file_path.to_str().unwrap());
+                        let allocation_file =
+                            crate::utils::append_path_suffix(&file_path, ".download");
                         let file_handle = fs::OpenOptions::new()
                             .create(true)
                             .truncate(false)
@@ -748,9 +771,7 @@ impl Downloader {
                 (2, _) => "/".to_owned(),
                 (_, Some(timestamp)) => format!("/windows/{timestamp}"),
                 (_, None) => {
-                    return Err(not_ready_error(
-                        "v1 manifest missing repository timestamp",
-                    ));
+                    return Err(not_ready_error("v1 manifest missing repository timestamp"));
                 }
             };
 
@@ -787,7 +808,9 @@ impl Downloader {
             let entry_root =
                 self.get_file_root(entry.is_support(), false, &patch.product_id, false);
             let file_path = entry_root.join(&entry_path);
-            let file_parent = file_path.parent().unwrap();
+            let file_parent = file_path
+                .parent()
+                .ok_or_else(|| not_ready_error("install path has no parent directory"))?;
             if !file_parent.exists() {
                 fs::create_dir_all(&file_parent).await.map_err(io_error)?;
             }
@@ -816,8 +839,8 @@ impl Downloader {
             match self.get_file_status(&file_path).await {
                 progress::DownloadFileStatus::NotInitialized
                 | progress::DownloadFileStatus::Allocated => {
-                    let file_path = file_path.to_str().unwrap();
-                    let allocation_file = format!("{}.diff.download", file_path);
+                    let allocation_file =
+                        crate::utils::append_path_suffix(&file_path, ".diff.download");
                     let file_handle = fs::OpenOptions::new()
                         .create(true)
                         .truncate(false)
@@ -830,7 +853,7 @@ impl Downloader {
                         .create(true)
                         .truncate(false)
                         .write(true)
-                        .open(format!("{}.patched", file_path))
+                        .open(crate::utils::append_path_suffix(&file_path, ".patched"))
                         .await
                         .map_err(io_error)?;
                     utils::allocate(file_handle, patch.destination_file.size()).await?;
@@ -902,7 +925,12 @@ impl Downloader {
         // Spawn download tasks
         for list in &report.download {
             if let Some(sfc) = &list.sfc {
-                let chunk = sfc.chunks().first().unwrap();
+                let chunk = sfc.chunks().first().ok_or_else(|| {
+                    io_error(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Empty SFC chunk list",
+                    ))
+                })?;
                 if !ready_files.contains(chunk.md5()) {
                     let entry_root = self.get_file_root(
                         false,
@@ -1082,7 +1110,12 @@ impl Downloader {
         // Extract the small file container
         for list in &report.download {
             if let Some(sfc) = &list.sfc {
-                let chunk = sfc.chunks().first().unwrap();
+                let chunk = sfc.chunks().first().ok_or_else(|| {
+                    io_error(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Empty SFC chunk list",
+                    ))
+                })?;
                 let entry_root =
                     self.get_file_root(false, list.is_global_dependency, &list.product_id, false);
                 let sfc_path = entry_root.join(chunk.md5());
@@ -1110,7 +1143,8 @@ impl Downloader {
                             ) {
                                 continue;
                             }
-                            let download_path = format!("{}.download", file_path.to_str().unwrap());
+                            let download_path =
+                                crate::utils::append_path_suffix(&file_path, ".download");
                             sfc_handle
                                 .seek(std::io::SeekFrom::Start(*sfc_ref.offset()))
                                 .await
@@ -1123,9 +1157,9 @@ impl Downloader {
                                 .await
                                 .map_err(io_error)?;
 
-                            let mut buffer =
-                                Vec::with_capacity((*sfc_ref.size()).try_into().unwrap());
-                            sfc_handle.read_buf(&mut buffer).await.map_err(io_error)?;
+                            let entry_size = crate::utils::checked_sfc_entry_size(*sfc_ref.size())?;
+                            let mut buffer = vec![0u8; entry_size];
+                            sfc_handle.read_exact(&mut buffer).await.map_err(io_error)?;
                             file_handle.write_all(&buffer).await.map_err(io_error)?;
                             let _ = tx.send(WorkerUpdate::Write(buffer.len()));
                             file_handle.flush().await.map_err(io_error)?;
@@ -1177,7 +1211,7 @@ impl Downloader {
                     patching::patch_file(input_file, src_file, target_file, tx)
                 })
                 .await
-                .unwrap()?;
+                .map_err(task_error)??;
                 fs::rename(target_file_path, tmp_root.join(file_path))
                     .await
                     .map_err(io_error)?;
@@ -1205,7 +1239,9 @@ impl Downloader {
 
                     let final_path = dst_entry_root.join(&file_path);
 
-                    let parent = final_path.parent().unwrap();
+                    let parent = final_path
+                        .parent()
+                        .ok_or_else(|| not_ready_error("install path has no parent directory"))?;
                     if !parent.exists() {
                         fs::create_dir_all(parent).await.map_err(io_error)?;
                     }
@@ -1225,7 +1261,9 @@ impl Downloader {
 
                 let final_path = dst_entry_root.join(&file_path);
 
-                let parent = final_path.parent().unwrap();
+                let parent = final_path
+                    .parent()
+                    .ok_or_else(|| not_ready_error("install path has no parent directory"))?;
                 if !parent.exists() {
                     fs::create_dir_all(parent).await.map_err(io_error)?;
                 }
@@ -1266,5 +1304,29 @@ impl Downloader {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Downloader;
+    use crate::content_system::dependencies::DependenciesManifest;
+    use crate::Core;
+
+    fn unprepared() -> Downloader {
+        Downloader::builder()
+            .core(Core::new())
+            .game_dependencies(DependenciesManifest { depots: Vec::new() })
+            .install_path(std::env::temp_dir().join("gog-warp-unprepared-test"))
+            .build()
+            .expect("builder")
+    }
+
+    #[tokio::test]
+    async fn calls_before_prepare_return_errors_not_panics() {
+        let mut d = unprepared();
+        assert!(d.get_required_space().await.is_err());
+        assert!(d.update_state().await.is_err());
+        assert!(d.download().await.is_err());
     }
 }
