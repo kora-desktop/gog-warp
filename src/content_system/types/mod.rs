@@ -516,7 +516,7 @@ pub(crate) fn validate_component(value: &str) -> Result<(), crate::errors::Error
     Ok(())
 }
 
-fn validate_url_segment(value: &str) -> Result<(), crate::errors::Error> {
+pub(crate) fn validate_url_segment(value: &str) -> Result<(), crate::errors::Error> {
     validate_component(value)?;
     if !value
         .bytes()

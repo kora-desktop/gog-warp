@@ -744,10 +744,14 @@ impl Downloader {
             let mut secure_links = secure_links.lock().await;
             let product_id = file_list.product_id();
 
-            let path = if manifest_version == 2 {
-                "/".to_owned()
-            } else {
-                format!("/windows/{}", timestamp.unwrap())
+            let path = match (manifest_version, timestamp) {
+                (2, _) => "/".to_owned(),
+                (_, Some(timestamp)) => format!("/windows/{timestamp}"),
+                (_, None) => {
+                    return Err(not_ready_error(
+                        "v1 manifest missing repository timestamp",
+                    ));
+                }
             };
 
             if let std::collections::hash_map::Entry::Vacant(e) =

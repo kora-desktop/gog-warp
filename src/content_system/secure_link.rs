@@ -7,7 +7,7 @@ use crate::constants::domains::GOG_CONTENT_SYSTEM;
 use crate::errors::{not_ready_error, request_error, unauthorized_error};
 use crate::utils::reqwest_exponential_backoff;
 
-use super::types::Endpoint;
+use super::types::{validate_url_segment, Endpoint};
 
 #[derive(Deserialize, Debug)]
 pub struct SecureLinkResponse {
@@ -27,6 +27,33 @@ fn require_endpoints(
     Ok(endpoints)
 }
 
+fn secure_link_url(
+    version: u8,
+    product_id: &str,
+    path: &str,
+    root: &str,
+) -> Result<Url, crate::Error> {
+    validate_url_segment(product_id)?;
+    let mut url = Url::parse(GOG_CONTENT_SYSTEM).map_err(request_error)?;
+    url.path_segments_mut()
+        .map_err(|_| not_ready_error("invalid secure link base url"))?
+        .extend(["products", product_id, "secure_link"]);
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("_version", "2");
+        query.append_pair("path", path);
+        if version == 2 {
+            query.append_pair("generation", "2");
+        } else if version == 1 {
+            query.append_pair("type", "depot");
+        }
+        if !root.is_empty() {
+            query.append_pair("root", root);
+        }
+    }
+    Ok(url)
+}
+
 pub async fn get_secure_link(
     reqwest_client: &Client,
     version: u8,
@@ -35,23 +62,7 @@ pub async fn get_secure_link(
     path: &str,
     root: &str,
 ) -> Result<Vec<Endpoint>, crate::Error> {
-    let url = format!(
-        "{}/products/{}/secure_link?_version=2&path={}",
-        GOG_CONTENT_SYSTEM, product_id, path
-    );
-    let mut params: Vec<(&str, &str)> = vec![];
-
-    if version == 2 {
-        params.extend_from_slice(&[("generation", "2")]);
-    } else if version == 1 {
-        params.extend_from_slice(&[("type", "depot")]);
-    }
-
-    if !root.is_empty() {
-        params.push(("root", root));
-    }
-
-    let url = Url::parse_with_params(&url, params).unwrap();
+    let url = secure_link_url(version, product_id, path, root)?;
     let response =
         reqwest_exponential_backoff(reqwest_client.get(url).bearer_auth(token.access_token()))
             .await
@@ -101,5 +112,18 @@ mod tests {
     #[test]
     fn empty_endpoints_rejected() {
         assert!(require_endpoints(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn secure_link_url_encodes_query_and_rejects_bad_product() {
+        let url =
+            super::secure_link_url(1, "1207658924", "/windows/1&root=/evil", "").unwrap();
+        assert_eq!(url.path(), "/products/1207658924/secure_link");
+        let query = url.query().unwrap();
+        assert!(query.contains("path=%2Fwindows%2F1%26root%3D%2Fevil"));
+        assert!(query.contains("type=depot"));
+        assert!(super::secure_link_url(2, "123?x=1", "/", "").is_err());
+        assert!(super::secure_link_url(2, "../123", "/", "").is_err());
+        assert!(super::secure_link_url(2, "", "/", "").is_err());
     }
 }
