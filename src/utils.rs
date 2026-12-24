@@ -161,11 +161,9 @@ pub async fn reqwest_exponential_backoff(
 ) -> reqwest::Result<reqwest::Response> {
     let mut failed = 0;
     let exp: f32 = 1.3;
-    let request = request_builder.try_clone();
-    if request.is_none() {
+    let Some(mut request) = request_builder.try_clone() else {
         return request_builder.send().await;
-    }
-    let mut request = request.unwrap();
+    };
 
     loop {
         match request.send().await {
@@ -174,12 +172,14 @@ pub async fn reqwest_exponential_backoff(
                 if failed == 5 || !err.is_request() {
                     return Err(err);
                 }
+                tokio::time::sleep(Duration::from_secs_f32(3. * exp.powi(failed))).await;
+                failed += 1;
+                match request_builder.try_clone() {
+                    Some(next) => request = next,
+                    None => return Err(err),
+                }
             }
         }
-
-        tokio::time::sleep(Duration::from_secs_f32(3. * exp.powi(failed))).await;
-        failed += 1;
-        request = request_builder.try_clone().unwrap();
     }
 }
 
