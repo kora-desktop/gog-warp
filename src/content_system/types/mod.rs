@@ -362,7 +362,7 @@ impl Manifest {
                         continue;
                     }
 
-                    let galaxy_path = crate::utils::hash_to_galaxy_path(depot.manifest());
+                    let galaxy_path = crate::utils::try_hash_to_galaxy_path(depot.manifest())?;
                     let url = format!("{}/content-system/v2/meta/{}", GOG_CDN, galaxy_path);
                     let response = reqwest_exponential_backoff(reqwest_client.get(url))
                         .await

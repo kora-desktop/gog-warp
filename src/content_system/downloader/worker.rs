@@ -21,7 +21,7 @@ use crate::errors::io_error;
 use crate::errors::request_error;
 use crate::errors::zlib_error;
 use crate::errors::EmptyResult;
-use crate::utils::{assemble_url, hash_to_galaxy_path};
+use crate::utils::{assemble_url, try_hash_to_galaxy_path};
 
 use super::progress::{load_chunk_state, write_chunk_state, WorkerUpdate};
 
@@ -143,7 +143,7 @@ pub async fn v2(
         let result_report = result_report.clone();
         let chunk_handle = async move {
             let _permit = chunk_semaphore.acquire().await.unwrap();
-            let galaxy_path = hash_to_galaxy_path(chunk.compressed_md5());
+            let galaxy_path = try_hash_to_galaxy_path(chunk.compressed_md5())?;
             let url = assemble_url(endpoint, &galaxy_path);
 
             tokio::spawn(async move {

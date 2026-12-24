@@ -33,7 +33,7 @@ impl DependenciesManifest {
                 .iter()
                 .any(|dep| &depot.dependency_id == dep)
             {
-                let galaxy_path = crate::utils::hash_to_galaxy_path(&depot.manifest);
+                let galaxy_path = crate::utils::try_hash_to_galaxy_path(&depot.manifest)?;
                 let url = format!(
                     "{}/content-system/v2/dependencies/meta/{}",
                     GOG_CDN, galaxy_path

@@ -133,7 +133,7 @@ pub async fn get_patches(
         let url = format!(
             "{}/content-system/v2/patches/meta/{}",
             GOG_CDN,
-            crate::utils::hash_to_galaxy_path(depot.manifest())
+            crate::utils::try_hash_to_galaxy_path(depot.manifest())?
         );
         let response = reqwest_exponential_backoff(reqwest_client.get(url))
             .await

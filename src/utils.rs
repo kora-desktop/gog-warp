@@ -16,6 +16,19 @@ pub fn hash_to_galaxy_path(hash: &str) -> String {
     format!("{}/{}/{}", &hash[0..2], &hash[2..4], hash)
 }
 
+pub fn try_hash_to_galaxy_path(hash: &str) -> Result<String, crate::errors::Error> {
+    if hash.len() < 4 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(crate::errors::Error::new(
+            crate::errors::ErrorKind::Io,
+            Some(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid galaxy hash",
+            )),
+        ));
+    }
+    Ok(format!("{}/{}/{}", &hash[0..2], &hash[2..4], hash))
+}
+
 pub fn assemble_url(endpoint: &Endpoint, path: &str) -> String {
     let mut url = endpoint.url_format.clone();
 
@@ -100,6 +113,17 @@ mod tests {
             hash_to_galaxy_path("f1d41c76eb9639d2f8c1d3fd2057d7f1"),
             "f1/d4/f1d41c76eb9639d2f8c1d3fd2057d7f1"
         )
+    }
+
+    #[test]
+    fn try_hash_rejects_short_or_non_ascii() {
+        assert!(try_hash_to_galaxy_path("abc").is_err());
+        assert!(try_hash_to_galaxy_path("../../etc").is_err());
+        assert!(try_hash_to_galaxy_path("أبجد").is_err());
+        assert_eq!(
+            try_hash_to_galaxy_path("f1d41c76eb9639d2f8c1d3fd2057d7f1").unwrap(),
+            "f1/d4/f1d41c76eb9639d2f8c1d3fd2057d7f1"
+        );
     }
 
     #[test]
