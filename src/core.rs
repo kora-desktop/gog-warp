@@ -57,7 +57,7 @@ impl Core {
             .read_timeout(Duration::from_secs(10))
             .no_gzip()
             .build()
-            .unwrap();
+            .expect("failed to build HTTP client");
         let (tx, rx) = tokio::sync::broadcast::channel::<CoreEvent>(128);
 
         Self {
