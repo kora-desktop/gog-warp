@@ -61,6 +61,11 @@ impl FileList {
         sfc: Option<v2::SmallFilesContainer>,
     ) -> Result<(), crate::errors::Error> {
         if let Some(sfc) = &sfc {
+            if sfc.chunks().is_empty() {
+                return Err(invalid_manifest(
+                    "empty small files container".to_string(),
+                ));
+            }
             for chunk in sfc.chunks() {
                 validate_chunk(chunk)?;
             }
@@ -272,8 +277,10 @@ impl Manifest {
                             continue;
                         }
                         if languages.contains(&"*".to_string()) || languages.contains(language) {
-                            download_size += size.parse::<u64>().unwrap();
-                            install_size += size.parse::<u64>().unwrap();
+                            if let Ok(size) = size.parse::<u64>() {
+                                download_size = download_size.saturating_add(size);
+                                install_size = install_size.saturating_add(size);
+                            }
                         }
                     }
                 }
@@ -293,8 +300,9 @@ impl Manifest {
                     if depot.languages().contains(&"*".to_string())
                         || depot.languages().contains(language)
                     {
-                        download_size += *depot.compressed_size() as u64;
-                        install_size += *depot.size() as u64;
+                        download_size =
+                            download_size.saturating_add(*depot.compressed_size() as u64);
+                        install_size = install_size.saturating_add(*depot.size() as u64);
                     }
                 }
             }
@@ -305,8 +313,8 @@ impl Manifest {
             for dep in deps {
                 for depot in &manifest.depots {
                     if depot.dependency_id == dep {
-                        download_size += depot.compressed_size;
-                        install_size += depot.size;
+                        download_size = download_size.saturating_add(depot.compressed_size);
+                        install_size = install_size.saturating_add(depot.size);
                         break;
                     }
                 }
@@ -351,10 +359,16 @@ impl Manifest {
                             continue;
                         }
 
+                        let Some(game_id) = game_ids.first() else {
+                            continue;
+                        };
+                        validate_url_segment(game_id)?;
+                        validate_url_segment(manifest)?;
+
                         let url = format!(
                             "{}/content-system/v1/manifests/{}/windows/{}/{}",
                             GOG_CDN,
-                            game_ids.first().unwrap(),
+                            game_id,
                             mv1.product().timestamp(),
                             manifest
                         );
@@ -372,7 +386,7 @@ impl Manifest {
                             .map(DepotEntry::V1)
                             .collect();
 
-                        depots.push(FileList::try_new(game_ids.first().unwrap().to_string(), files)?);
+                        depots.push(FileList::try_new(game_id.to_string(), files)?);
                     }
                 }
             }
@@ -498,6 +512,17 @@ pub(crate) fn validate_component(value: &str) -> Result<(), crate::errors::Error
         || value.contains('\0')
     {
         return Err(invalid_manifest(format!("invalid component: {value:?}")));
+    }
+    Ok(())
+}
+
+fn validate_url_segment(value: &str) -> Result<(), crate::errors::Error> {
+    validate_component(value)?;
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(invalid_manifest(format!("invalid url segment: {value:?}")));
     }
     Ok(())
 }
@@ -636,5 +661,23 @@ mod validate_tests {
         assert!(validate_link_target("link.so", "../evil").is_err());
         assert!(validate_link_target("lib/link.so", "../../evil").is_err());
         assert!(validate_link_target("lib/link.so", "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn url_segments() {
+        assert!(validate_url_segment("1207658924").is_ok());
+        assert!(validate_url_segment("8fb0f61a-28c8-43fe-a63a-6538922e3086.json").is_ok());
+        assert!(validate_url_segment("123?x=1").is_err());
+        assert!(validate_url_segment("123#frag").is_err());
+        assert!(validate_url_segment("../x").is_err());
+        assert!(validate_url_segment("a b").is_err());
+    }
+
+    #[test]
+    fn empty_sfc_rejected() {
+        let sfc: v2::SmallFilesContainer =
+            serde_json::from_str(r#"{"chunks":[]}"#).unwrap();
+        let mut list = FileList::try_new("123".to_string(), Vec::new()).unwrap();
+        assert!(list.set_sfc(Some(sfc)).is_err());
     }
 }
