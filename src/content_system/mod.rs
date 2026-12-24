@@ -4,6 +4,7 @@ use crate::auth::types::Token;
 use crate::constants::domains::GOG_CONTENT_SYSTEM;
 use crate::errors::request_error;
 use crate::utils::reqwest_exponential_backoff;
+use types::validate_url_segment;
 
 pub mod dependencies;
 #[cfg(feature = "downloader")]
@@ -22,6 +23,7 @@ pub(crate) async fn get_builds(
     token: Option<Token>,
     password: Option<String>,
 ) -> Result<types::BuildResponse, crate::Error> {
+    validate_url_segment(product_id)?;
     let mut params = vec![
         ("generation".to_string(), "2".to_string()),
         ("_version".to_string(), "2".to_string()),
@@ -34,7 +36,7 @@ pub(crate) async fn get_builds(
         GOG_CONTENT_SYSTEM, product_id, platform
     );
 
-    let url = Url::parse_with_params(&url, params).unwrap();
+    let url = Url::parse_with_params(&url, params).map_err(request_error)?;
     let mut request = client.get(url);
     if let Some(token) = token {
         request = request.bearer_auth(token.access_token());
@@ -48,6 +50,25 @@ pub(crate) async fn get_builds(
     Ok(data)
 }
 
+fn eula_urls(
+    product_id: &str,
+    platform: types::Platform,
+    language_code: &str,
+) -> Option<(String, String)> {
+    validate_url_segment(product_id).ok()?;
+    validate_url_segment(language_code).ok()?;
+    Some((
+        format!(
+            "{}/open_link/download?path=content-system/v2/eulas/custom_eula/{}/{}/eula_{}",
+            GOG_CONTENT_SYSTEM, product_id, platform, language_code
+        ),
+        format!(
+            "{}/open_link/download?path=content-system/v2/eulas/{}/{}/eula_{}",
+            GOG_CONTENT_SYSTEM, product_id, platform, language_code
+        ),
+    ))
+}
+
 /// A utility for checking for available custom EULAs
 ///
 /// language_code of `en-US` should be used as a fallback if
@@ -59,14 +80,11 @@ pub async fn custom_eula(
     language_code: Option<String>,
 ) -> Option<String> {
     let language_code = language_code.unwrap_or(String::from("en-US"));
-    let custom_eula_url = format!(
-        "{}/open_link/download?path=content-system/v2/eulas/custom_eula/{}/{}/eula_{}",
-        GOG_CONTENT_SYSTEM, product_id, platform, language_code
-    );
-    let game_eula_url = format!(
-        "{}/open_link/download?path=content-system/v2/eulas/{}/{}/eula_{}",
-        GOG_CONTENT_SYSTEM, product_id, platform, language_code
-    );
+    let Some((custom_eula_url, game_eula_url)) =
+        eula_urls(product_id, platform, &language_code)
+    else {
+        return None;
+    };
     let (custom_eula_res, game_eula_res) = tokio::join!(
         client.head(&custom_eula_url).send(),
         client.head(&game_eula_url).send()
@@ -85,4 +103,20 @@ pub async fn custom_eula(
     }
 
     None
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::eula_urls;
+    use super::types::Platform;
+
+    #[test]
+    fn eula_urls_validate_segments() {
+        let (custom, game) = eula_urls("1207658924", Platform::Windows, "en-US").unwrap();
+        assert!(custom.contains("custom_eula/1207658924/windows/eula_en-US"));
+        assert!(game.contains("eulas/1207658924/windows/eula_en-US"));
+        assert!(eula_urls("123&x=1", Platform::Windows, "en-US").is_none());
+        assert!(eula_urls("../123", Platform::Windows, "en-US").is_none());
+        assert!(eula_urls("1207658924", Platform::Windows, "en&root=/evil").is_none());
+    }
 }

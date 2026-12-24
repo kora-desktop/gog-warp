@@ -10,7 +10,7 @@ use crate::errors::{request_error, serde_error, zlib_error};
 use crate::utils::reqwest_exponential_backoff;
 
 use super::types::v2::{DepotDetails, ManifestDepot};
-use super::types::{DepotEntry, FileList, Manifest};
+use super::types::{validate_url_segment, DepotEntry, FileList, Manifest};
 
 #[derive(Deserialize, Getters, Debug)]
 pub struct PatchIndex {
@@ -69,7 +69,12 @@ pub async fn get_patches(
         return Ok(None);
     }
 
-    let build_id = build_id.clone().unwrap();
+    let Some(build_id) = build_id.clone() else {
+        return Ok(None);
+    };
+    let Some(old_build_id) = old_build_id else {
+        return Ok(None);
+    };
 
     let product_id = if let Some(manifest) = manifest {
         manifest.product_id()
@@ -77,16 +82,17 @@ pub async fn get_patches(
         return Ok(None);
     };
 
+    validate_url_segment(&product_id)?;
     let index_url = format!("{}/products/{}/patches", GOG_CONTENT_SYSTEM, product_id);
     let index_url = Url::parse_with_params(
         &index_url,
         [
             ("_version", "4"),
-            ("from_build_id", &old_build_id.unwrap()),
+            ("from_build_id", &old_build_id),
             ("to_build_id", &build_id),
         ],
     )
-    .unwrap();
+    .map_err(request_error)?;
     let response = reqwest_exponential_backoff(reqwest_client.get(index_url))
         .await
         .map_err(request_error)?;
