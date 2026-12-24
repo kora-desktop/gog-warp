@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use reqwest::RequestBuilder;
+use tokio::io::AsyncReadExt;
 use url::Url;
 
 use crate::content_system::types::Endpoint;
@@ -27,6 +28,57 @@ pub fn try_hash_to_galaxy_path(hash: &str) -> Result<String, crate::errors::Erro
         ));
     }
     Ok(format!("{}/{}/{}", &hash[0..2], &hash[2..4], hash))
+}
+
+pub const MAX_COMPRESSED_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_DECOMPRESSED_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
+
+pub async fn read_response_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, crate::Error> {
+    if response
+        .content_length()
+        .map_or(false, |len| len > limit as u64)
+    {
+        return Err(crate::errors::request_error("response exceeds size limit"));
+    }
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(crate::errors::request_error)?
+    {
+        if buffer.len() + chunk.len() > limit {
+            return Err(crate::errors::request_error("response exceeds size limit"));
+        }
+        buffer.extend_from_slice(&chunk);
+    }
+    Ok(buffer)
+}
+
+pub async fn read_zlib_capped(data: &[u8], limit: usize) -> Result<Vec<u8>, crate::Error> {
+    let mut decoder = async_compression::tokio::bufread::ZlibDecoder::new(data);
+    let mut buffer = Vec::new();
+    (&mut decoder)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut buffer)
+        .await
+        .map_err(crate::errors::zlib_error)?;
+    if buffer.len() > limit {
+        return Err(crate::errors::zlib_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "decompressed payload exceeds size limit",
+        )));
+    }
+    Ok(buffer)
+}
+
+pub async fn read_zlib_response_capped(
+    response: reqwest::Response,
+) -> Result<Vec<u8>, crate::Error> {
+    let data = read_response_capped(response, MAX_COMPRESSED_MANIFEST_BYTES).await?;
+    read_zlib_capped(&data, MAX_DECOMPRESSED_MANIFEST_BYTES).await
 }
 
 pub fn validate_gog_https_url(raw: &str) -> Result<Url, crate::Error> {
@@ -142,6 +194,20 @@ mod tests {
             try_hash_to_galaxy_path("f1d41c76eb9639d2f8c1d3fd2057d7f1").unwrap(),
             "f1/d4/f1d41c76eb9639d2f8c1d3fd2057d7f1"
         );
+    }
+
+    #[tokio::test]
+    async fn zlib_cap_enforced() {
+        use tokio::io::AsyncWriteExt;
+        let mut encoder = async_compression::tokio::write::ZlibEncoder::new(Vec::new());
+        encoder.write_all(&vec![b'a'; 4096]).await.unwrap();
+        encoder.shutdown().await.unwrap();
+        let compressed = encoder.into_inner();
+        assert_eq!(
+            read_zlib_capped(&compressed, 4096).await.unwrap().len(),
+            4096
+        );
+        assert!(read_zlib_capped(&compressed, 1024).await.is_err());
     }
 
     #[test]

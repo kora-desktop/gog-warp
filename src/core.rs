@@ -3,7 +3,7 @@ use crate::auth::types::Token;
 use crate::constants::{GALAXY_CLIENT_ID, GALAXY_CLIENT_SECRET};
 use crate::content_system::dependencies::{self, DependenciesManifest};
 use crate::content_system::types::{Build, BuildResponse, Manifest, Platform};
-use crate::errors::{maximum_retries_error, serde_error, zlib_error};
+use crate::errors::{maximum_retries_error, serde_error};
 use crate::library::types::GalaxyLibraryItem;
 use crate::user::types::UserData;
 use crate::utils::reqwest_exponential_backoff;
@@ -13,7 +13,6 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 
 #[derive(Clone)]
 pub enum CoreEvent {
@@ -282,21 +281,32 @@ impl Core {
     /// Get manifest for the build obtained with [`Core::get_builds`]
     pub async fn get_manifest(&self, build: &Build) -> Result<Manifest, errors::Error> {
         for endpoint in build.urls() {
+            let Ok(endpoint_url) = crate::utils::validate_gog_https_url(endpoint.url())
+            else {
+                continue;
+            };
             let response =
-                reqwest_exponential_backoff(self.reqwest_client.get(endpoint.url())).await;
+                reqwest_exponential_backoff(self.reqwest_client.get(endpoint_url)).await;
             if let Ok(res) = response {
                 if res.status().as_u16() != 200 {
                     continue;
                 }
-                if let Ok(data) = res.bytes().await {
+                if let Ok(data) = crate::utils::read_response_capped(
+                    res,
+                    crate::utils::MAX_DECOMPRESSED_MANIFEST_BYTES,
+                )
+                .await
+                {
                     if *build.generation() == 1 {
                         let manifest: Manifest =
                             serde_json::from_slice(&data).map_err(serde_error)?;
                         return Ok(manifest);
                     }
-                    let mut zlib = async_compression::tokio::bufread::ZlibDecoder::new(&data[..]);
-                    let mut buffer = Vec::new();
-                    zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+                    let buffer = crate::utils::read_zlib_capped(
+                        &data,
+                        crate::utils::MAX_DECOMPRESSED_MANIFEST_BYTES,
+                    )
+                    .await?;
                     let manifest: Manifest =
                         serde_json::from_slice(buffer.as_slice()).map_err(serde_error)?;
                     return Ok(manifest);

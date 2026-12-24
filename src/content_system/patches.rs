@@ -1,12 +1,10 @@
-use async_compression::tokio::bufread::ZlibDecoder;
 use derive_getters::Getters;
 use reqwest::Client;
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
 use url::Url;
 
 use crate::constants::domains::{GOG_CDN, GOG_CONTENT_SYSTEM};
-use crate::errors::{request_error, serde_error, zlib_error};
+use crate::errors::{request_error, serde_error};
 use crate::utils::reqwest_exponential_backoff;
 
 use super::types::v2::{DepotDetails, ManifestDepot};
@@ -107,10 +105,7 @@ pub async fn get_patches(
         .map_err(request_error)?;
 
     let depots: PatchDepots = {
-        let data = depots_res.bytes().await.map_err(request_error)?;
-        let mut zlib = ZlibDecoder::new(&data[..]);
-        let mut buffer = Vec::new();
-        zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+        let buffer = crate::utils::read_zlib_response_capped(depots_res).await?;
         match serde_json::from_slice(&buffer) {
             Ok(d) => d,
             Err(_) => return Ok(None), // Most likely an empty patch
@@ -146,10 +141,7 @@ pub async fn get_patches(
             .await
             .map_err(request_error)?;
         let details: DepotDetails = {
-            let data = response.bytes().await.map_err(request_error)?;
-            let mut zlib = ZlibDecoder::new(&data[..]);
-            let mut buffer = Vec::new();
-            zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+            let buffer = crate::utils::read_zlib_response_capped(response).await?;
             serde_json::from_slice(&buffer).map_err(serde_error)?
         };
 

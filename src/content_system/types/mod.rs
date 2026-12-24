@@ -1,15 +1,13 @@
 use std::{collections::HashMap, fmt::Display};
 
-use async_compression::tokio::bufread::ZlibDecoder;
 use chrono::prelude::*;
 use derive_getters::Getters;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
 
 use crate::{
     constants::domains::GOG_CDN,
-    errors::{io_error, request_error, serde_error, zlib_error},
+    errors::{io_error, request_error, serde_error},
     utils::reqwest_exponential_backoff,
 };
 
@@ -413,12 +411,7 @@ impl Manifest {
                     let response = reqwest_exponential_backoff(reqwest_client.get(url))
                         .await
                         .map_err(request_error)?;
-                    let compressed_manifest = response.bytes().await.map_err(request_error)?;
-
-                    let mut zlib = ZlibDecoder::new(&compressed_manifest[..]);
-                    let mut buffer = Vec::new();
-
-                    zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+                    let buffer = crate::utils::read_zlib_response_capped(response).await?;
 
                     let json_data: v2::DepotDetails =
                         serde_json::from_slice(&buffer).map_err(serde_error)?;
