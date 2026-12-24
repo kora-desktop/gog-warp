@@ -18,6 +18,7 @@ use async_compression::tokio::bufread::ZlibDecoder;
 use crate::content_system::types::Endpoint;
 use crate::content_system::types::{v1, v2};
 use crate::errors::io_error;
+use crate::errors::not_ready_error;
 use crate::errors::request_error;
 use crate::errors::zlib_error;
 use crate::errors::EmptyResult;
@@ -43,7 +44,9 @@ pub async fn v1(
         return Ok(());
     };
     let download_path = format!("{}.download", destination_path.to_str().unwrap());
-    let endpoint = endpoints.first().unwrap();
+    let Some(endpoint) = endpoints.first() else {
+        return Err(not_ready_error("no endpoints for download"));
+    };
     let url = assemble_url(endpoint, "main.bin");
 
     let Some(offset) = *file.offset() else {
@@ -124,7 +127,9 @@ pub async fn v2(
         None
     };
 
-    let endpoint = endpoints.first().unwrap();
+    let Some(endpoint) = endpoints.first() else {
+        return Err(not_ready_error("no endpoints for download"));
+    };
     let mut handles: Vec<_> = Vec::new();
 
     let mut state = load_chunk_state(&state_path).await.unwrap_or_default();

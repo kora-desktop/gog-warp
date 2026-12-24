@@ -4,7 +4,7 @@ use url::Url;
 
 use crate::auth::types::Token;
 use crate::constants::domains::GOG_CONTENT_SYSTEM;
-use crate::errors::{request_error, unauthorized_error};
+use crate::errors::{not_ready_error, request_error, unauthorized_error};
 use crate::utils::reqwest_exponential_backoff;
 
 use super::types::Endpoint;
@@ -14,6 +14,17 @@ pub struct SecureLinkResponse {
     #[serde(default)]
     product_id: u32,
     urls: Vec<Endpoint>,
+}
+
+fn require_endpoints(
+    endpoints: Vec<Endpoint>,
+) -> Result<Vec<Endpoint>, crate::Error> {
+    if endpoints.is_empty() {
+        return Err(not_ready_error(
+            "secure link returned no endpoints for requested generation",
+        ));
+    }
+    Ok(endpoints)
 }
 
 pub async fn get_secure_link(
@@ -52,15 +63,16 @@ pub async fn get_secure_link(
 
     let data: SecureLinkResponse = response.json().await.map_err(request_error)?;
 
-    Ok(data
-        .urls
-        .into_iter()
-        .filter(|u| {
-            u.supports_generation()
-                .iter()
-                .any(|g| *g == (version as u32))
-        })
-        .collect())
+    require_endpoints(
+        data.urls
+            .into_iter()
+            .filter(|u| {
+                u.supports_generation()
+                    .iter()
+                    .any(|g| *g == (version as u32))
+            })
+            .collect(),
+    )
 }
 
 pub async fn get_dependencies_link(reqwest_client: &Client) -> Result<Vec<Endpoint>, crate::Error> {
@@ -74,9 +86,20 @@ pub async fn get_dependencies_link(reqwest_client: &Client) -> Result<Vec<Endpoi
 
     let data: SecureLinkResponse = response.json().await.map_err(request_error)?;
 
-    Ok(data
-        .urls
-        .into_iter()
-        .filter(|u| u.supports_generation().iter().any(|g| *g == 2))
-        .collect())
+    require_endpoints(
+        data.urls
+            .into_iter()
+            .filter(|u| u.supports_generation().iter().any(|g| *g == 2))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_endpoints;
+
+    #[test]
+    fn empty_endpoints_rejected() {
+        assert!(require_endpoints(Vec::new()).is_err());
+    }
 }
