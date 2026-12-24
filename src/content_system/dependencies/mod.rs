@@ -52,7 +52,7 @@ impl DependenciesManifest {
                     serde_json::from_slice(&buffer).map_err(serde_error)?;
                 let (entries, _sfc) = json_data.depot.dissolve();
                 let entries = entries.into_iter().map(DepotEntry::V2).collect();
-                let mut f_list = FileList::new(depot.dependency_id.clone(), entries);
+                let mut f_list = FileList::try_new(depot.dependency_id.clone(), entries)?;
                 f_list.is_dependency = true;
                 f_list.is_global_dependency = is_global;
                 lists.push(f_list);

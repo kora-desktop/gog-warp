@@ -9,7 +9,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::{
     constants::domains::GOG_CDN,
-    errors::{request_error, serde_error, zlib_error},
+    errors::{io_error, request_error, serde_error, zlib_error},
     utils::reqwest_exponential_backoff,
 };
 
@@ -29,7 +29,24 @@ pub struct FileList {
 }
 
 impl FileList {
-    pub fn new(product_id: String, files: Vec<DepotEntry>) -> Self {
+    pub fn try_new(
+        product_id: String,
+        files: Vec<DepotEntry>,
+    ) -> Result<Self, crate::errors::Error> {
+        validate_component(&product_id)?;
+        for entry in &files {
+            validate_entry(entry)?;
+        }
+        Ok(Self {
+            product_id,
+            is_dependency: false,
+            is_global_dependency: false,
+            files,
+            sfc: None,
+        })
+    }
+
+    pub(crate) fn new(product_id: String, files: Vec<DepotEntry>) -> Self {
         Self {
             product_id,
             is_dependency: false,
@@ -37,6 +54,19 @@ impl FileList {
             files,
             sfc: None,
         }
+    }
+
+    pub fn set_sfc(
+        &mut self,
+        sfc: Option<v2::SmallFilesContainer>,
+    ) -> Result<(), crate::errors::Error> {
+        if let Some(sfc) = &sfc {
+            for chunk in sfc.chunks() {
+                validate_chunk(chunk)?;
+            }
+        }
+        self.sfc = sfc;
+        Ok(())
     }
 
     pub fn product_id(&self) -> String {
@@ -340,7 +370,7 @@ impl Manifest {
                             .map(DepotEntry::V1)
                             .collect();
 
-                        depots.push(FileList::new(game_ids.first().unwrap().to_string(), files));
+                        depots.push(FileList::try_new(game_ids.first().unwrap().to_string(), files)?);
                     }
                 }
             }
@@ -378,8 +408,8 @@ impl Manifest {
                         serde_json::from_slice(&buffer).map_err(serde_error)?;
                     let (entries, sfc) = json_data.depot.dissolve();
                     let entries = entries.into_iter().map(DepotEntry::V2).collect();
-                    let mut f_list = FileList::new(depot.product_id().to_owned(), entries);
-                    f_list.sfc = sfc;
+                    let mut f_list = FileList::try_new(depot.product_id().to_owned(), entries)?;
+                    f_list.set_sfc(sfc)?;
                     depots.push(f_list);
                 }
             }
@@ -444,4 +474,165 @@ pub struct Endpoint {
 pub struct SizeInfo {
     pub disk_size: u64,
     pub download_size: u64,
+}
+
+fn invalid_manifest(msg: String) -> crate::errors::Error {
+    io_error(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))
+}
+
+fn validate_hex(value: &str, len: usize, what: &str) -> Result<(), crate::errors::Error> {
+    if value.len() != len || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid_manifest(format!("invalid {what}: {value:?}")));
+    }
+    Ok(())
+}
+
+fn validate_component(value: &str) -> Result<(), crate::errors::Error> {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains('\0')
+    {
+        return Err(invalid_manifest(format!("invalid component: {value:?}")));
+    }
+    Ok(())
+}
+
+fn validate_relative_path(path: &str) -> Result<(), crate::errors::Error> {
+    if path.is_empty() || path.contains('\0') {
+        return Err(invalid_manifest(format!("invalid path: {path:?}")));
+    }
+    let normalized = path.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err(invalid_manifest(format!("absolute path: {path:?}")));
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(invalid_manifest(format!("drive path: {path:?}")));
+    }
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(invalid_manifest(format!("invalid path: {path:?}")));
+    }
+    for component in trimmed.split('/') {
+        if component.is_empty() || component == ".." {
+            return Err(invalid_manifest(format!("escaping path: {path:?}")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_link_target(link_path: &str, target: &str) -> Result<(), crate::errors::Error> {
+    if target.is_empty() || target.contains('\0') {
+        return Err(invalid_manifest(format!("invalid link target: {target:?}")));
+    }
+    let normalized = target.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err(invalid_manifest(format!("absolute link target: {target:?}")));
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(invalid_manifest(format!("drive link target: {target:?}")));
+    }
+    let link_normalized = link_path.replace('\\', "/");
+    let mut depth = link_normalized
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .count()
+        .saturating_sub(1);
+    for component in normalized.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                if depth == 0 {
+                    return Err(invalid_manifest(format!(
+                        "link target escapes root: {link_path:?} -> {target:?}"
+                    )));
+                }
+                depth -= 1;
+            }
+            _ => depth += 1,
+        }
+    }
+    Ok(())
+}
+
+fn validate_chunk(chunk: &v2::Chunk) -> Result<(), crate::errors::Error> {
+    validate_hex(chunk.md5(), 32, "chunk md5")?;
+    validate_hex(chunk.compressed_md5(), 32, "chunk compressed_md5")
+}
+
+fn validate_entry(entry: &DepotEntry) -> Result<(), crate::errors::Error> {
+    match entry {
+        DepotEntry::V1(v1::DepotEntry::File(f)) => {
+            validate_relative_path(f.path())?;
+            if !f.hash().is_empty() {
+                validate_hex(f.hash(), 32, "file hash")?;
+            }
+        }
+        DepotEntry::V1(v1::DepotEntry::Directory(d)) => {
+            validate_relative_path(d.path())?;
+        }
+        DepotEntry::V2(v2::DepotEntry::File(f)) => {
+            validate_relative_path(f.path())?;
+            if let Some(md5) = f.md5() {
+                validate_hex(md5, 32, "file md5")?;
+            }
+            if let Some(sha256) = f.sha256() {
+                validate_hex(sha256, 64, "file sha256")?;
+            }
+            for chunk in f.chunks() {
+                validate_chunk(chunk)?;
+            }
+        }
+        DepotEntry::V2(v2::DepotEntry::Directory(d)) => {
+            validate_relative_path(d.path())?;
+        }
+        DepotEntry::V2(v2::DepotEntry::Link(l)) => {
+            validate_relative_path(l.path())?;
+            validate_link_target(l.path(), l.target())?;
+        }
+        DepotEntry::V2(v2::DepotEntry::Diff(d)) => {
+            validate_relative_path(d.path_source())?;
+            validate_relative_path(d.path_target())?;
+            validate_hex(d.md5_source(), 32, "diff md5_source")?;
+            validate_hex(d.md5_target(), 32, "diff md5_target")?;
+            validate_hex(d.md5(), 32, "diff md5")?;
+            for chunk in d.chunks() {
+                validate_chunk(chunk)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod validate_tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths() {
+        assert!(validate_relative_path("a/b.txt").is_ok());
+        assert!(validate_relative_path("a/b/").is_ok());
+        assert!(validate_relative_path("../../evil").is_err());
+        assert!(validate_relative_path("a/../../evil").is_err());
+        assert!(validate_relative_path("..\\..\\evil").is_err());
+        assert!(validate_relative_path("/etc/passwd").is_err());
+        assert!(validate_relative_path("C:/evil").is_err());
+        assert!(validate_component("").is_err());
+        assert!(validate_component("12345").is_ok());
+        assert!(validate_component("../x").is_err());
+    }
+
+    #[test]
+    fn link_targets() {
+        assert!(validate_link_target("lib/link.so", "../libfoo.so").is_ok());
+        assert!(validate_link_target("link.so", "libfoo.so").is_ok());
+        assert!(validate_link_target("link.so", "../evil").is_err());
+        assert!(validate_link_target("lib/link.so", "../../evil").is_err());
+        assert!(validate_link_target("lib/link.so", "/etc/passwd").is_err());
+    }
 }

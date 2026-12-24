@@ -153,7 +153,7 @@ pub async fn get_patches(
             .into_iter()
             .map(DepotEntry::V2)
             .collect::<Vec<DepotEntry>>();
-        file_patches.push(FileList::new(depot.product_id().to_owned(), patches));
+        file_patches.push(FileList::try_new(depot.product_id().to_owned(), patches)?);
     }
 
     Ok(Some(file_patches))
