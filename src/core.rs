@@ -114,8 +114,9 @@ impl Core {
         client_id: &str,
         client_secret: &str,
     ) -> Result<Token, errors::Error> {
-        self.ensure_auth()?;
-        let galaxy_token = self.get_token(GALAXY_CLIENT_ID).unwrap();
+        let Some(galaxy_token) = self.get_token(GALAXY_CLIENT_ID) else {
+            return Err(errors::not_logged_in_error());
+        };
         match self.get_token(client_id) {
             Some(token) => {
                 log::debug!("Found token for {}", client_id);
