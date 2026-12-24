@@ -9,7 +9,7 @@ use reqwest::{Client, Url};
 pub mod types;
 
 pub(crate) async fn get_token_with_code(client: &Client, code: &str) -> Result<Token, Error> {
-    let url = Url::parse_with_params("https://auth.gog.com/token?client_id=46899977096215655&client_secret=9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9&grant_type=authorization_code&redirect_uri=https://embed.gog.com/on_login_success?origin=client", [("code", code)]).unwrap();
+    let url = Url::parse_with_params("https://auth.gog.com/token?client_id=46899977096215655&client_secret=9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9&grant_type=authorization_code&redirect_uri=https://embed.gog.com/on_login_success?origin=client", [("code", code)]).map_err(request_error)?;
     let response = reqwest_exponential_backoff(client.get(url))
         .await
         .map_err(request_error)?;
@@ -36,7 +36,7 @@ pub(crate) async fn get_token_for(
         "https://auth.gog.com/token?grant_type=refresh_token",
         params,
     )
-    .unwrap();
+    .map_err(request_error)?;
 
     let response = reqwest_exponential_backoff(client.get(url))
         .await
