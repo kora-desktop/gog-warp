@@ -50,12 +50,23 @@ impl Clone for Core {
     }
 }
 
+fn redirect_allowed(scheme: &str, previous: usize) -> bool {
+    scheme == "https" && previous < 10
+}
+
 impl Core {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(10))
             .no_gzip()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if redirect_allowed(attempt.url().scheme(), attempt.previous().len()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("refusing non-HTTPS or excessive redirect")
+                }
+            }))
             .build()
             .expect("failed to build HTTP client");
         let (tx, rx) = tokio::sync::broadcast::channel::<CoreEvent>(128);
@@ -324,6 +335,13 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirect_policy_requires_https_and_caps_hops() {
+        assert!(redirect_allowed("https", 0));
+        assert!(!redirect_allowed("http", 0));
+        assert!(!redirect_allowed("https", 10));
+    }
 
     #[test]
     fn no_auth_panic() {
