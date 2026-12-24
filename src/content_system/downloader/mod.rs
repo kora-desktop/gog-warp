@@ -949,7 +949,8 @@ impl Downloader {
                     let reqwest_client = self.core.reqwest_client().clone();
                     let tx = tx.clone();
                     handles.spawn(async move {
-                        let file_permit = file_semaphore.acquire_owned().await.unwrap();
+                        let file_permit =
+                            file_semaphore.acquire_owned().await.map_err(task_error)?;
                         let endpoints = endpoints_for(&secure_links, &product_id).await?;
 
                         worker::v2(
@@ -1004,7 +1005,11 @@ impl Downloader {
                         let tx = tx.clone();
                         let product_id = list.product_id();
                         handles.spawn(async move {
-                            let file_permit = file_semaphore.clone().acquire_owned().await.unwrap();
+                            let file_permit = file_semaphore
+                                .clone()
+                                .acquire_owned()
+                                .await
+                                .map_err(task_error)?;
                             let endpoints = endpoints_for(&secure_links, &product_id).await?;
 
                             worker::v2(
@@ -1028,7 +1033,11 @@ impl Downloader {
                         let v1_entry = v1_entry.clone();
                         let tx = tx.clone();
                         handles.spawn(async move {
-                            let file_permit = file_semaphore.clone().acquire_owned().await.unwrap();
+                            let file_permit = file_semaphore
+                                .clone()
+                                .acquire_owned()
+                                .await
+                                .map_err(task_error)?;
                             let endpoints = endpoints_for(&secure_links, &product_id).await?;
                             worker::v1(
                                 file_permit,
@@ -1064,7 +1073,11 @@ impl Downloader {
             let tx = tx.clone();
             let product_id = format!("{}patch", patch.product_id);
             handles.spawn(async move {
-                let file_permit = file_semaphore.clone().acquire_owned().await.unwrap();
+                let file_permit = file_semaphore
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(task_error)?;
                 let endpoints = endpoints_for(&secure_links, &product_id).await?;
 
                 worker::v2(
