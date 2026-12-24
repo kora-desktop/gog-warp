@@ -42,6 +42,19 @@ fn validate_chunk_sizes(
     Ok((size, compressed_size))
 }
 
+fn v1_range(offset: i64, size: i64) -> Result<Option<(i64, i64, u64)>, crate::Error> {
+    if offset < 0 || size < 0 {
+        return Err(not_ready_error("invalid v1 file offset or size"));
+    }
+    if size == 0 {
+        return Ok(None);
+    }
+    let end = offset
+        .checked_add(size - 1)
+        .ok_or_else(|| not_ready_error("v1 file range overflow"))?;
+    Ok(Some((offset, end, size as u64)))
+}
+
 //TODO: handle downloads gracefully
 
 pub async fn v1(
@@ -67,30 +80,52 @@ pub async fn v1(
         log::warn!("Offset was not set for v1 file, this shouldn't happen!");
         return Ok(());
     };
-    let end = offset + *file.size() - 1;
+    let range = v1_range(offset, *file.size())?;
 
     let mut file_handle = OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(false)
+        .truncate(true)
         .open(&download_path)
         .await
-        .expect("Failed to open the file");
+        .map_err(io_error)?;
 
-    let response = reqwest_client
-        .get(url)
-        .header("Range", format!("bytes={}-{}", offset, end))
-        .send()
-        .await
-        .map_err(request_error)?;
+    if let Some((start, end, expected_size)) = range {
+        let response = reqwest_client
+            .get(url)
+            .header("Range", format!("bytes={}-{}", start, end))
+            .send()
+            .await
+            .map_err(request_error)?;
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(not_ready_error(
+                "v1 download did not return partial content",
+            ));
+        }
+        if response
+            .content_length()
+            .map_or(false, |len| len != expected_size)
+        {
+            return Err(not_ready_error("v1 download length mismatch"));
+        }
 
-    let mut stream = response.bytes_stream();
-
-    while let Some(item) = stream.next().await {
-        let chunk = item.map_err(io_error)?;
-        let _ = result_report.send(WorkerUpdate::Download(chunk.len()));
-        file_handle.write_all(&chunk).await.map_err(io_error)?;
-        let _ = result_report.send(WorkerUpdate::Write(chunk.len()));
+        let mut written: u64 = 0;
+        let mut stream = response.bytes_stream();
+        while let Some(item) = stream.next().await {
+            let chunk = item.map_err(io_error)?;
+            written = written
+                .checked_add(chunk.len() as u64)
+                .ok_or_else(|| not_ready_error("v1 download size overflow"))?;
+            if written > expected_size {
+                return Err(not_ready_error("v1 download exceeds declared size"));
+            }
+            let _ = result_report.send(WorkerUpdate::Download(chunk.len()));
+            file_handle.write_all(&chunk).await.map_err(io_error)?;
+            let _ = result_report.send(WorkerUpdate::Write(chunk.len()));
+        }
+        if written != expected_size {
+            return Err(not_ready_error("v1 download incomplete"));
+        }
     }
 
     file_handle.flush().await.map_err(io_error)?;
@@ -244,7 +279,7 @@ pub async fn v2(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_chunk_sizes;
+    use super::{v1_range, validate_chunk_sizes};
 
     #[test]
     fn chunk_sizes_validated() {
@@ -252,5 +287,14 @@ mod tests {
         assert!(validate_chunk_sizes(-1, 512).is_err());
         assert!(validate_chunk_sizes(1024, -1).is_err());
         assert!(validate_chunk_sizes(i64::MAX, 512).is_err());
+    }
+
+    #[test]
+    fn v1_ranges_validated() {
+        assert_eq!(v1_range(10, 5).unwrap(), Some((10, 14, 5)));
+        assert_eq!(v1_range(10, 0).unwrap(), None);
+        assert!(v1_range(-1, 5).is_err());
+        assert!(v1_range(10, -5).is_err());
+        assert!(v1_range(i64::MAX, 2).is_err());
     }
 }
