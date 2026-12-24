@@ -54,7 +54,10 @@ pub fn patch_file(
     config.winsize = BUFFER_SIZE;
     config.flags = xd3_flags::XD3_ADLER32 as i32;
 
-    stream.config(&mut config);
+    let ret = stream.config(&mut config);
+    if ret != 0 {
+        return Err(xdelta_error(format!("xd3_config_stream failed ({ret})")));
+    }
 
     let mut source_block = [0; BUFFER_SIZE as usize];
     source.blksize = BUFFER_SIZE;
@@ -66,7 +69,10 @@ pub fn patch_file(
     source.onblk = src.read(&mut source_block).map_err(io_error)? as u32;
     source.curblkno = 0;
 
-    stream.set_source(&mut source);
+    let ret = stream.set_source(&mut source);
+    if ret != 0 {
+        return Err(xdelta_error(format!("xd3_set_source failed ({ret})")));
+    }
 
     input.seek(std::io::SeekFrom::Start(0)).map_err(io_error)?;
     let mut input_buffer = [0; BUFFER_SIZE as usize];
@@ -81,12 +87,15 @@ pub fn patch_file(
         stream.inner.avail_in = input_buf_read;
 
         loop {
-            let ret: xd3_rvalues = unsafe { mem::transmute(xd3_decode_input(&mut stream.inner)) };
-
-            use xd3_rvalues::*;
+            let ret = unsafe { xd3_decode_input(&mut stream.inner) };
             match ret {
-                XD3_INPUT => break,
-                XD3_OUTPUT => {
+                x if x == xd3_rvalues::XD3_INPUT as i32 => break,
+                x if x == xd3_rvalues::XD3_OUTPUT as i32 => {
+                    if stream.inner.avail_out > 0 && stream.inner.next_out.is_null() {
+                        return Err(xdelta_error(
+                            "xdelta returned output with null buffer".to_string(),
+                        ));
+                    }
                     let output_buffer = unsafe {
                         std::slice::from_raw_parts(
                             stream.inner.next_out,
@@ -97,7 +106,7 @@ pub fn patch_file(
                     out.write_all(output_buffer).map_err(io_error)?;
                     stream.inner.avail_out = 0;
                 }
-                XD3_GETSRCBLK => {
+                x if x == xd3_rvalues::XD3_GETSRCBLK as i32 => {
                     let block_size: u64 = source.blksize.into();
                     let block_offset = block_size * source.getblkno;
                     src.seek(std::io::SeekFrom::Start(block_offset))
@@ -107,7 +116,9 @@ pub fn patch_file(
                     source.curblk = source_block.as_ptr();
                     source.curblkno = source.getblkno;
                 }
-                XD3_GOTHEADER | XD3_WINSTART | XD3_WINFINISH => (),
+                x if x == xd3_rvalues::XD3_GOTHEADER as i32
+                    || x == xd3_rvalues::XD3_WINSTART as i32
+                    || x == xd3_rvalues::XD3_WINFINISH as i32 => {}
                 _ => {
                     let msg = if !stream.inner.msg.is_null() {
                         unsafe { std::ffi::CStr::from_ptr(stream.inner.msg) }
@@ -117,7 +128,7 @@ pub fn patch_file(
                         String::new()
                     };
 
-                    return Err(xdelta_error(msg));
+                    return Err(xdelta_error(format!("xdelta decode failed ({ret}): {msg}")));
                 }
             }
         }
