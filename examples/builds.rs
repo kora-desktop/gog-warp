@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get_manifest(build)
         .await
         .expect("Failed to get manifest");
-    println!("Install directory: {}", manifest.install_directory());
+    println!("Install directory: {}", manifest.install_directory().expect("invalid install directory"));
     println!("Languages: {:?}", manifest.languages());
 
     println!();
@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .expect("Failed to get manifest");
 
-    let install_dir = manifest.install_directory();
+    let install_dir = manifest.install_directory().expect("invalid install directory");
     println!("Install Dir: {}", install_dir);
 
     let languages = manifest.languages();

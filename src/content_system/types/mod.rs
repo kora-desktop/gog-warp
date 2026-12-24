@@ -146,11 +146,13 @@ impl Manifest {
     }
 
     /// Gets game install directory name
-    pub fn install_directory(&self) -> String {
-        match self {
+    pub fn install_directory(&self) -> Result<String, crate::errors::Error> {
+        let dir = match self {
             Self::V1(mv1) => mv1.product().install_directory().clone(),
             Self::V2(mv2) => mv2.install_directory().clone(),
-        }
+        };
+        validate_component(&dir)?;
+        Ok(dir)
     }
 
     /// Whether the script interpreter is required
@@ -487,7 +489,7 @@ fn validate_hex(value: &str, len: usize, what: &str) -> Result<(), crate::errors
     Ok(())
 }
 
-fn validate_component(value: &str) -> Result<(), crate::errors::Error> {
+pub(crate) fn validate_component(value: &str) -> Result<(), crate::errors::Error> {
     if value.is_empty()
         || value == "."
         || value == ".."

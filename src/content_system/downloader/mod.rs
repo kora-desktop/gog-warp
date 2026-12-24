@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use self::progress::{load_chunk_state, DownloadState, WorkerUpdate};
 
 use super::dependencies::DependenciesManifest;
-use super::types::{traits::EntryUtils, Endpoint, Manifest};
+use super::types::{traits::EntryUtils, validate_component, Endpoint, Manifest};
 use super::types::{v1, v2, DepotEntry};
 
 mod diff;
@@ -64,7 +64,7 @@ impl Builder {
 
         let manifest = self.manifest;
         let install_directory = match &manifest {
-            Some(m) => m.install_directory(),
+            Some(m) => m.install_directory()?,
             None => "".to_string(),
         };
         let install_path = match self.install_root {
@@ -83,8 +83,14 @@ impl Builder {
         };
 
         let support_path = match &manifest {
-            Some(Manifest::V2(m)) => support_path.join(m.base_product_id()),
-            Some(Manifest::V1(m)) => support_path.join(m.product().root_game_id()),
+            Some(Manifest::V2(m)) => {
+                validate_component(m.base_product_id())?;
+                support_path.join(m.base_product_id())
+            }
+            Some(Manifest::V1(m)) => {
+                validate_component(m.product().root_game_id())?;
+                support_path.join(m.product().root_game_id())
+            }
             _ => support_path,
         };
 

@@ -48,10 +48,13 @@ pub fn diff(
             for patch in list.files {
                 if let DepotEntry::V2(v2_entry) = patch {
                     let file_path = v2_entry.path();
-                    let new_file = new.get(&file_path.to_lowercase()).cloned().unwrap();
-                    patched_files.insert(file_path.to_lowercase());
+                    let Some(new_file) = new.get(&file_path.to_lowercase()).cloned() else {
+                        log::warn!("Patch target not in new entries: {}", file_path);
+                        continue;
+                    };
 
                     if let DepotEntry::V2(v2_file) = new_file {
+                        patched_files.insert(file_path.to_lowercase());
                         let patch_report = Patch {
                             product_id: list.product_id.clone(),
                             diff: v2_entry,
@@ -66,9 +69,9 @@ pub fn diff(
 
     report.number_of_files += report.patches.len() as u32;
 
-    for old_file in old.keys() {
-        if !new.contains_key(old_file) {
-            deleted_paths.insert(old.get(old_file).unwrap().path().to_lowercase());
+    for (old_path, old_entry) in &old {
+        if !new.contains_key(old_path) {
+            deleted_paths.insert(old_entry.path().to_lowercase());
         }
     }
 
@@ -101,10 +104,13 @@ pub fn diff(
                 if nf.chunks().is_empty() {
                     continue;
                 }
-                let new_checksum = nf
-                    .md5()
-                    .clone()
-                    .unwrap_or_else(|| nf.chunks().first().unwrap().md5().to_owned());
+                let new_checksum = match nf.md5() {
+                    Some(md5) => md5.clone(),
+                    None => match nf.chunks().first() {
+                        Some(chunk) => chunk.md5().clone(),
+                        None => continue,
+                    },
+                };
 
                 if new_checksum == *of.hash() {
                     final_download.remove(new_path);
@@ -117,10 +123,13 @@ pub fn diff(
                 if *nf.size() == 0 {
                     continue;
                 }
-                let old_checksum = of
-                    .md5()
-                    .clone()
-                    .unwrap_or_else(|| of.chunks().first().unwrap().md5().to_owned());
+                let old_checksum = match of.md5() {
+                    Some(md5) => md5.clone(),
+                    None => match of.chunks().first() {
+                        Some(chunk) => chunk.md5().clone(),
+                        None => continue,
+                    },
+                };
 
                 if old_checksum == *nf.hash() {
                     final_download.remove(new_path);
@@ -141,12 +150,13 @@ pub fn diff(
                 }
 
                 // Re download file if there is only one chunk and it changed
-                if nf.chunks().len() == 1
-                    && of.chunks().len() == 1
-                    && nf.chunks().first().unwrap().md5() == of.chunks().first().unwrap().md5()
+                if let ([nf_chunk], [of_chunk]) =
+                    (nf.chunks().as_slice(), of.chunks().as_slice())
                 {
-                    final_download.remove(new_path);
-                    continue;
+                    if nf_chunk.md5() == of_chunk.md5() {
+                        final_download.remove(new_path);
+                        continue;
+                    }
                 }
 
                 // If sumarized checksum changed
