@@ -5,7 +5,7 @@ use url::Url;
 use crate::auth::types::Token;
 use crate::constants::domains::GOG_CONTENT_SYSTEM;
 use crate::errors::{not_ready_error, request_error, unauthorized_error};
-use crate::utils::reqwest_exponential_backoff;
+use crate::utils::{assemble_url, reqwest_exponential_backoff, validate_gog_https_url};
 
 use super::types::{validate_url_segment, Endpoint};
 
@@ -19,6 +19,12 @@ pub struct SecureLinkResponse {
 fn require_endpoints(
     endpoints: Vec<Endpoint>,
 ) -> Result<Vec<Endpoint>, crate::Error> {
+    let endpoints: Vec<Endpoint> = endpoints
+        .into_iter()
+        .filter(|endpoint| {
+            validate_gog_https_url(&assemble_url(endpoint, "main.bin")).is_ok()
+        })
+        .collect();
     if endpoints.is_empty() {
         return Err(not_ready_error(
             "secure link returned no endpoints for requested generation",
@@ -112,6 +118,37 @@ mod tests {
     #[test]
     fn empty_endpoints_rejected() {
         assert!(require_endpoints(Vec::new()).is_err());
+    }
+
+    fn endpoint(base_url: &str) -> super::Endpoint {
+        super::Endpoint {
+            endpoint_name: "test".to_string(),
+            url: String::new(),
+            url_format: "{base_url}{path}".to_string(),
+            parameters: std::collections::HashMap::from_iter([
+                ("base_url".to_string(), serde_json::json!(base_url)),
+                (
+                    "path".to_string(),
+                    serde_json::json!("/content-system/v2/store/1"),
+                ),
+            ]),
+            priority: 1,
+            max_fails: 1,
+            supports_generation: vec![2],
+            fallback_only: false,
+        }
+    }
+
+    #[test]
+    fn non_gog_endpoints_rejected() {
+        assert!(require_endpoints(vec![endpoint("http://127.0.0.1")]).is_err());
+        assert!(require_endpoints(vec![endpoint("https://gog.com.evil.example")]).is_err());
+        assert_eq!(
+            require_endpoints(vec![endpoint("https://gog-cdn-fastly.gog.com")])
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

@@ -101,7 +101,8 @@ pub async fn get_patches(
         return Ok(None);
     }
     let index: PatchIndex = response.json().await.map_err(request_error)?;
-    let depots_res = reqwest_exponential_backoff(reqwest_client.get(index.link()))
+    let depots_url = crate::utils::validate_gog_https_url(index.link())?;
+    let depots_res = reqwest_exponential_backoff(reqwest_client.get(depots_url))
         .await
         .map_err(request_error)?;
 

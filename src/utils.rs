@@ -29,6 +29,24 @@ pub fn try_hash_to_galaxy_path(hash: &str) -> Result<String, crate::errors::Erro
     Ok(format!("{}/{}/{}", &hash[0..2], &hash[2..4], hash))
 }
 
+pub fn validate_gog_https_url(raw: &str) -> Result<Url, crate::Error> {
+    let url = Url::parse(raw).map_err(crate::errors::request_error)?;
+    let host_ok = url
+        .host_str()
+        .map_or(false, |h| h == "gog.com" || h.ends_with(".gog.com"));
+    if url.scheme() != "https"
+        || !host_ok
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().map_or(false, |port| port != 443)
+    {
+        return Err(crate::errors::request_error(
+            "server returned a non-GOG or non-HTTPS URL",
+        ));
+    }
+    Ok(url)
+}
+
 pub fn assemble_url(endpoint: &Endpoint, path: &str) -> String {
     let mut url = endpoint.url_format.clone();
 
@@ -124,6 +142,20 @@ mod tests {
             try_hash_to_galaxy_path("f1d41c76eb9639d2f8c1d3fd2057d7f1").unwrap(),
             "f1/d4/f1d41c76eb9639d2f8c1d3fd2057d7f1"
         );
+    }
+
+    #[test]
+    fn gog_url_validation() {
+        assert!(validate_gog_https_url("https://content-system.gog.com/products/1/patches/x").is_ok());
+        assert!(validate_gog_https_url("https://gog.com/game/x").is_ok());
+        assert!(validate_gog_https_url("http://content-system.gog.com/x").is_err());
+        assert!(validate_gog_https_url("https://evilgog.com/x").is_err());
+        assert!(validate_gog_https_url("https://gog.com.evil.example/x").is_err());
+        assert!(validate_gog_https_url("https://127.0.0.1/x").is_err());
+        assert!(validate_gog_https_url("https://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_gog_https_url("https://content-system.gog.com@evil.example/x").is_err());
+        assert!(validate_gog_https_url("https://content-system.gog.com:8443/x").is_err());
+        assert!(validate_gog_https_url("/relative/path").is_err());
     }
 
     #[test]
