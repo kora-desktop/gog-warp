@@ -119,11 +119,7 @@ impl Core {
         let galaxy_token = self.get_token(GALAXY_CLIENT_ID).unwrap();
         match self.get_token(client_id) {
             Some(token) => {
-                log::debug!(
-                    "Found token for {}: {}",
-                    client_id,
-                    &token.access_token()[..4]
-                );
+                log::debug!("Found token for {}", client_id);
                 // Re-use existing token
                 let expires_in: i64 = (*token.expires_in()).into();
                 let current_time = Utc::now().timestamp();
@@ -183,7 +179,7 @@ impl Core {
     /// Finishes the auth flow, obtaining the token for [`GALAXY_CLIENT_ID`]  
     /// Previously stored tokens will be cleared
     pub async fn get_token_with_code(&self, code: String) -> errors::EmptyResult {
-        log::debug!("Requesting token with code {}", code);
+        log::debug!("Requesting token with code");
         let token = auth::get_token_with_code(&self.reqwest_client, &code).await?;
 
         {
