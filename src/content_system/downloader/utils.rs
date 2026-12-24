@@ -7,20 +7,23 @@ use tokio::fs::File;
 pub async fn allocate(file: File, size: i64) -> Result<(), Error> {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
+    if size < 0 {
+        return Err(io_error(format!("negative allocation size: {size}")));
+    }
     if size == 0 {
         return Ok(());
     }
     let metadata = file.metadata().await.map_err(io_error)?;
     tokio::task::spawn_blocking(move || {
         let fd = file.as_raw_fd();
-        let result = if metadata.size() as i64 > size {
+        let result = if metadata.size() > size as u64 {
             unsafe { libc::ftruncate(fd, size) }
         } else {
             unsafe { libc::fallocate(fd, 0, 0, size) }
         };
 
         if result != 0 {
-            return Err(io_error("allocation error"));
+            return Err(io_error(std::io::Error::last_os_error()));
         }
         Ok(())
     })
@@ -32,14 +35,17 @@ pub async fn allocate(file: File, size: i64) -> Result<(), Error> {
 pub async fn allocate(file: File, size: i64) -> Result<(), Error> {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
+    if size < 0 {
+        return Err(io_error(format!("negative allocation size: {size}")));
+    }
     if size == 0 {
         return Ok(());
     }
     let metadata = file.metadata().await.map_err(io_error)?;
     tokio::task::spawn_blocking(move || {
         let fd = file.as_raw_fd();
-        let current = metadata.size() as i64;
-        if current < size {
+        if metadata.size() < size as u64 {
+            let current = i64::try_from(metadata.size()).unwrap_or(i64::MAX);
             // Pre-allocation is an optimization (less fragmentation, early ENOSPC);
             // failure is logged and we fall through to ftruncate.
             let mut store = libc::fstore_t {
@@ -70,6 +76,9 @@ pub async fn allocate(file: File, size: i64) -> Result<(), Error> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub async fn allocate(file: File, size: i64) -> Result<(), Error> {
+    if size < 0 {
+        return Err(io_error(format!("negative allocation size: {size}")));
+    }
     log::error!("File pre-allocation is not implemented on this platform yet.");
     Err(io_error("pre allocation not implemented"))
 }
