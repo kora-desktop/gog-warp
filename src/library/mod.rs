@@ -2,7 +2,7 @@ pub mod types;
 
 use crate::auth::types::Token;
 use crate::constants::domains::*;
-use crate::errors::request_error;
+use crate::errors::{not_ready_error, request_error};
 use crate::library::types::{GalaxyLibraryItem, OwnedProductsResponse};
 use crate::utils::reqwest_exponential_backoff;
 use reqwest::{Client, Url};
@@ -25,8 +25,14 @@ async fn get_galaxy_library_page(
     token: &Token,
     page_token: &Option<String>,
 ) -> Result<types::GalaxyLibraryResponse, crate::Error> {
-    let url = format!("{}/users/{}/releases", GOG_GALAXY_LIBRARY, token.user_id());
-    let mut url = Url::parse(&url).unwrap();
+    if token.user_id().is_empty() {
+        return Err(not_ready_error("empty user_id in token"));
+    }
+    let mut url = Url::parse(&format!("{}/users", GOG_GALAXY_LIBRARY)).map_err(request_error)?;
+    url.path_segments_mut()
+        .map_err(|_| not_ready_error("invalid galaxy library base URL"))?
+        .push(token.user_id())
+        .push("releases");
     log::debug!("Getting galaxy library page with token: {:?}", page_token);
     if let Some(next_page_token) = page_token {
         url.query_pairs_mut()

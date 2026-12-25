@@ -1,12 +1,10 @@
-use async_compression::tokio::bufread::ZlibDecoder;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
 
 use super::languages;
 use super::types::{v2, DepotEntry, FileList};
 use crate::constants::domains::GOG_CDN;
-use crate::errors::{request_error, serde_error, zlib_error};
+use crate::errors::{request_error, serde_error};
 use crate::utils::reqwest_exponential_backoff;
 
 pub const DEPENDENCIES_URL: &str =
@@ -33,7 +31,7 @@ impl DependenciesManifest {
                 .iter()
                 .any(|dep| &depot.dependency_id == dep)
             {
-                let galaxy_path = crate::utils::hash_to_galaxy_path(&depot.manifest);
+                let galaxy_path = crate::utils::try_hash_to_galaxy_path(&depot.manifest)?;
                 let url = format!(
                     "{}/content-system/v2/dependencies/meta/{}",
                     GOG_CDN, galaxy_path
@@ -41,18 +39,13 @@ impl DependenciesManifest {
                 let response = reqwest_exponential_backoff(reqwest_client.get(url))
                     .await
                     .map_err(request_error)?;
-                let compressed_manifest = response.bytes().await.map_err(request_error)?;
-
-                let mut zlib = ZlibDecoder::new(&compressed_manifest[..]);
-                let mut buffer = Vec::new();
-
-                zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+                let buffer = crate::utils::read_zlib_response_capped(response).await?;
 
                 let json_data: v2::DepotDetails =
                     serde_json::from_slice(&buffer).map_err(serde_error)?;
                 let (entries, _sfc) = json_data.depot.dissolve();
                 let entries = entries.into_iter().map(DepotEntry::V2).collect();
-                let mut f_list = FileList::new(depot.dependency_id.clone(), entries);
+                let mut f_list = FileList::try_new(depot.dependency_id.clone(), entries)?;
                 f_list.is_dependency = true;
                 f_list.is_global_dependency = is_global;
                 lists.push(f_list);
@@ -96,14 +89,12 @@ pub async fn get_manifest(reqwest_client: Client) -> Result<DependenciesManifest
         .map_err(request_error)?;
     let repo: Repository = response.json().await.map_err(request_error)?;
 
-    let response = reqwest_exponential_backoff(reqwest_client.get(repo.repository_manifest))
+    let manifest_url = crate::utils::validate_gog_https_url(&repo.repository_manifest)?;
+    let response = reqwest_exponential_backoff(reqwest_client.get(manifest_url))
         .await
         .map_err(request_error)?;
 
-    let manifest_raw = response.bytes().await.map_err(request_error)?;
-    let mut zlib = ZlibDecoder::new(&manifest_raw[..]);
-    let mut buffer = Vec::new();
-    zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+    let buffer = crate::utils::read_zlib_response_capped(response).await?;
     let manifest: DependenciesManifest = serde_json::from_slice(&buffer).map_err(serde_error)?;
     Ok(manifest)
 }

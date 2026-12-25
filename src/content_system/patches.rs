@@ -1,16 +1,14 @@
-use async_compression::tokio::bufread::ZlibDecoder;
 use derive_getters::Getters;
 use reqwest::Client;
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
 use url::Url;
 
 use crate::constants::domains::{GOG_CDN, GOG_CONTENT_SYSTEM};
-use crate::errors::{request_error, serde_error, zlib_error};
+use crate::errors::{request_error, serde_error};
 use crate::utils::reqwest_exponential_backoff;
 
 use super::types::v2::{DepotDetails, ManifestDepot};
-use super::types::{DepotEntry, FileList, Manifest};
+use super::types::{validate_url_segment, DepotEntry, FileList, Manifest};
 
 #[derive(Deserialize, Getters, Debug)]
 pub struct PatchIndex {
@@ -69,7 +67,12 @@ pub async fn get_patches(
         return Ok(None);
     }
 
-    let build_id = build_id.clone().unwrap();
+    let Some(build_id) = build_id.clone() else {
+        return Ok(None);
+    };
+    let Some(old_build_id) = old_build_id else {
+        return Ok(None);
+    };
 
     let product_id = if let Some(manifest) = manifest {
         manifest.product_id()
@@ -77,16 +80,17 @@ pub async fn get_patches(
         return Ok(None);
     };
 
+    validate_url_segment(&product_id)?;
     let index_url = format!("{}/products/{}/patches", GOG_CONTENT_SYSTEM, product_id);
     let index_url = Url::parse_with_params(
         &index_url,
         [
             ("_version", "4"),
-            ("from_build_id", &old_build_id.unwrap()),
+            ("from_build_id", &old_build_id),
             ("to_build_id", &build_id),
         ],
     )
-    .unwrap();
+    .map_err(request_error)?;
     let response = reqwest_exponential_backoff(reqwest_client.get(index_url))
         .await
         .map_err(request_error)?;
@@ -95,15 +99,13 @@ pub async fn get_patches(
         return Ok(None);
     }
     let index: PatchIndex = response.json().await.map_err(request_error)?;
-    let depots_res = reqwest_exponential_backoff(reqwest_client.get(index.link()))
+    let depots_url = crate::utils::validate_gog_https_url(index.link())?;
+    let depots_res = reqwest_exponential_backoff(reqwest_client.get(depots_url))
         .await
         .map_err(request_error)?;
 
     let depots: PatchDepots = {
-        let data = depots_res.bytes().await.map_err(request_error)?;
-        let mut zlib = ZlibDecoder::new(&data[..]);
-        let mut buffer = Vec::new();
-        zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+        let buffer = crate::utils::read_zlib_response_capped(depots_res).await?;
         match serde_json::from_slice(&buffer) {
             Ok(d) => d,
             Err(_) => return Ok(None), // Most likely an empty patch
@@ -133,16 +135,13 @@ pub async fn get_patches(
         let url = format!(
             "{}/content-system/v2/patches/meta/{}",
             GOG_CDN,
-            crate::utils::hash_to_galaxy_path(depot.manifest())
+            crate::utils::try_hash_to_galaxy_path(depot.manifest())?
         );
         let response = reqwest_exponential_backoff(reqwest_client.get(url))
             .await
             .map_err(request_error)?;
         let details: DepotDetails = {
-            let data = response.bytes().await.map_err(request_error)?;
-            let mut zlib = ZlibDecoder::new(&data[..]);
-            let mut buffer = Vec::new();
-            zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+            let buffer = crate::utils::read_zlib_response_capped(response).await?;
             serde_json::from_slice(&buffer).map_err(serde_error)?
         };
 
@@ -153,7 +152,7 @@ pub async fn get_patches(
             .into_iter()
             .map(DepotEntry::V2)
             .collect::<Vec<DepotEntry>>();
-        file_patches.push(FileList::new(depot.product_id().to_owned(), patches));
+        file_patches.push(FileList::try_new(depot.product_id().to_owned(), patches)?);
     }
 
     Ok(Some(file_patches))

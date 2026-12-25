@@ -77,7 +77,7 @@ async fn verify_v2_chunk_state(
 }
 
 async fn write_new_chunk_state(path: &Path, new_state: Vec<bool>) -> EmptyResult {
-    let state_path = format!("{}.state", path.to_str().unwrap());
+    let state_path = crate::utils::append_path_suffix(&path, ".state");
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -96,8 +96,12 @@ async fn write_new_chunk_state(path: &Path, new_state: Vec<bool>) -> EmptyResult
 impl super::Downloader {
     // Verify files that are to be downloaded and update their state appropriately,
     // returns new diffreport in case patched files are to be re-downloaded
-    pub async fn update_state(&self) -> DiffReport {
-        let current_report = self.download_report.as_ref().unwrap();
+    pub async fn update_state(&self) -> Result<DiffReport, crate::Error> {
+        let current_report = self.download_report.as_ref().ok_or_else(|| {
+            crate::errors::not_ready_error(
+                "download not ready, did you forget Downloader::prepare()?",
+            )
+        })?;
 
         let patches_size = current_report.patches.iter().fold(0, |size, patch| {
             size + patch.diff.size() + patch.destination_file.size()
@@ -119,35 +123,46 @@ impl super::Downloader {
 
         for list in &current_report.download {
             if let Some(sfc) = &list.sfc {
-                let chunk = sfc.chunks().first().unwrap();
-                let entry_root =
-                    self.get_file_root(false, list.is_global_dependency, &list.product_id, false);
-                let file_path = entry_root.join(chunk.md5());
-                if let DownloadFileStatus::Done = self.get_file_status(&file_path).await {
-                    let mut offset = 0;
-                    let file = OpenOptions::new().read(true).open(&file_path).await;
-                    if let Ok(mut file) = file {
-                        for chunk in sfc.chunks() {
-                            let size = *chunk.size();
-                            let chunk_md5 = calculate_md5(&mut file, offset, Some(size)).await;
-                            if chunk_md5
-                                .ok()
-                                .is_none_or(|calculated_hash| &calculated_hash != chunk.md5())
-                            {
-                                drop(file);
-                                if let Err(err) = tokio::fs::rename(
-                                    &file_path,
-                                    format!("{}.download", &file_path.display()),
-                                )
-                                .await
+                if let Some(chunk) = sfc.chunks().first() {
+                    let entry_root = self.get_file_root(
+                        false,
+                        list.is_global_dependency,
+                        &list.product_id,
+                        false,
+                    );
+                    let file_path = entry_root.join(chunk.md5());
+                    if let DownloadFileStatus::Done = self.get_file_status(&file_path).await {
+                        let mut offset = 0;
+                        let file = OpenOptions::new().read(true).open(&file_path).await;
+                        if let Ok(mut file) = file {
+                            for chunk in sfc.chunks() {
+                                let size = *chunk.size();
+                                let chunk_md5 = calculate_md5(&mut file, offset, Some(size)).await;
+                                if chunk_md5
+                                    .ok()
+                                    .is_none_or(|calculated_hash| &calculated_hash != chunk.md5())
                                 {
-                                    log::error!("Failed to rename file {:?} {}", file_path, err);
+                                    drop(file);
+                                    if let Err(err) = tokio::fs::rename(
+                                        &file_path,
+                                        crate::utils::append_path_suffix(&file_path, ".download"),
+                                    )
+                                    .await
+                                    {
+                                        log::error!(
+                                            "Failed to rename file {:?} {}",
+                                            file_path,
+                                            err
+                                        );
+                                    }
+                                    break;
                                 }
-                                break;
+                                offset += size;
                             }
-                            offset += size;
                         }
                     }
+                } else {
+                    log::warn!("Empty SFC chunk list for product {}", list.product_id);
                 }
             }
 
@@ -184,7 +199,7 @@ impl super::Downloader {
             processed_size += list.diff.size() + list.destination_file.size();
         }
 
-        current_report.clone()
+        Ok(current_report.clone())
     }
 
     /// Verify the state is valid by calculating hashes of chunks to see if
@@ -267,7 +282,7 @@ impl super::Downloader {
             DownloadFileStatus::Partial(state) => {
                 match depot_entry {
                     DepotEntry::V2(v2::DepotEntry::File(file)) => {
-                        let file_path = format!("{}.download", file_path.to_str().unwrap());
+                        let file_path = crate::utils::append_path_suffix(&file_path, ".download");
                         let file_path = PathBuf::from(file_path);
                         let (correct, new_state) = verify_v2_chunk_state(
                             &file_path,
@@ -285,7 +300,8 @@ impl super::Downloader {
                     // FIXME: Partial Diff detection is not implemented in get_file_status yet
                     DepotEntry::V2(v2::DepotEntry::Diff(file)) => {
                         // Partial Diff - patch itself is download partially
-                        let diff_file = format!("{}.diff.download", file_path.to_str().unwrap());
+                        let diff_file =
+                            crate::utils::append_path_suffix(&file_path, ".diff.download");
                         let diff_file = PathBuf::from(diff_file);
                         let (correct, new_state) = verify_v2_chunk_state(
                             &diff_file,
@@ -297,7 +313,7 @@ impl super::Downloader {
                         )
                         .await?;
                         if !correct {
-                            let diff_file = format!("{}.diff", file_path.to_str().unwrap());
+                            let diff_file = crate::utils::append_path_suffix(&file_path, ".diff");
                             let diff_file = PathBuf::from(diff_file);
                             let _ = write_new_chunk_state(&diff_file, new_state).await;
                         }
@@ -308,7 +324,7 @@ impl super::Downloader {
             DownloadFileStatus::PatchDownloaded => {
                 if let DepotEntry::V2(v2::DepotEntry::Diff(file)) = depot_entry {
                     // Patch is ready - still needs to be applied to file
-                    let diff_file = format!("{}.diff", file_path.to_str().unwrap());
+                    let diff_file = crate::utils::append_path_suffix(&file_path, ".diff");
                     let diff_file = PathBuf::from(diff_file);
                     let (correct, new_state) = verify_v2_chunk_state(
                         &diff_file,

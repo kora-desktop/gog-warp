@@ -1,15 +1,13 @@
 use std::{collections::HashMap, fmt::Display};
 
-use async_compression::tokio::bufread::ZlibDecoder;
 use chrono::prelude::*;
 use derive_getters::Getters;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
 
 use crate::{
     constants::domains::GOG_CDN,
-    errors::{request_error, serde_error, zlib_error},
+    errors::{io_error, request_error, serde_error},
     utils::reqwest_exponential_backoff,
 };
 
@@ -29,7 +27,24 @@ pub struct FileList {
 }
 
 impl FileList {
-    pub fn new(product_id: String, files: Vec<DepotEntry>) -> Self {
+    pub fn try_new(
+        product_id: String,
+        files: Vec<DepotEntry>,
+    ) -> Result<Self, crate::errors::Error> {
+        validate_component(&product_id)?;
+        for entry in &files {
+            validate_entry(entry)?;
+        }
+        Ok(Self {
+            product_id,
+            is_dependency: false,
+            is_global_dependency: false,
+            files,
+            sfc: None,
+        })
+    }
+
+    pub(crate) fn new(product_id: String, files: Vec<DepotEntry>) -> Self {
         Self {
             product_id,
             is_dependency: false,
@@ -37,6 +52,22 @@ impl FileList {
             files,
             sfc: None,
         }
+    }
+
+    pub fn set_sfc(
+        &mut self,
+        sfc: Option<v2::SmallFilesContainer>,
+    ) -> Result<(), crate::errors::Error> {
+        if let Some(sfc) = &sfc {
+            if sfc.chunks().is_empty() {
+                return Err(invalid_manifest("empty small files container".to_string()));
+            }
+            for chunk in sfc.chunks() {
+                validate_chunk(chunk)?;
+            }
+        }
+        self.sfc = sfc;
+        Ok(())
     }
 
     pub fn product_id(&self) -> String {
@@ -116,11 +147,13 @@ impl Manifest {
     }
 
     /// Gets game install directory name
-    pub fn install_directory(&self) -> String {
-        match self {
+    pub fn install_directory(&self) -> Result<String, crate::errors::Error> {
+        let dir = match self {
             Self::V1(mv1) => mv1.product().install_directory().clone(),
             Self::V2(mv2) => mv2.install_directory().clone(),
-        }
+        };
+        validate_component(&dir)?;
+        Ok(dir)
     }
 
     /// Whether the script interpreter is required
@@ -240,8 +273,10 @@ impl Manifest {
                             continue;
                         }
                         if languages.contains(&"*".to_string()) || languages.contains(language) {
-                            download_size += size.parse::<u64>().unwrap();
-                            install_size += size.parse::<u64>().unwrap();
+                            if let Ok(size) = size.parse::<u64>() {
+                                download_size = download_size.saturating_add(size);
+                                install_size = install_size.saturating_add(size);
+                            }
                         }
                     }
                 }
@@ -261,8 +296,9 @@ impl Manifest {
                     if depot.languages().contains(&"*".to_string())
                         || depot.languages().contains(language)
                     {
-                        download_size += *depot.compressed_size() as u64;
-                        install_size += *depot.size() as u64;
+                        download_size =
+                            download_size.saturating_add(*depot.compressed_size() as u64);
+                        install_size = install_size.saturating_add(*depot.size() as u64);
                     }
                 }
             }
@@ -273,8 +309,8 @@ impl Manifest {
             for dep in deps {
                 for depot in &manifest.depots {
                     if depot.dependency_id == dep {
-                        download_size += depot.compressed_size;
-                        install_size += depot.size;
+                        download_size = download_size.saturating_add(depot.compressed_size);
+                        install_size = install_size.saturating_add(depot.size);
                         break;
                     }
                 }
@@ -319,10 +355,16 @@ impl Manifest {
                             continue;
                         }
 
+                        let Some(game_id) = game_ids.first() else {
+                            continue;
+                        };
+                        validate_url_segment(game_id)?;
+                        validate_url_segment(manifest)?;
+
                         let url = format!(
                             "{}/content-system/v1/manifests/{}/windows/{}/{}",
                             GOG_CDN,
-                            game_ids.first().unwrap(),
+                            game_id,
                             mv1.product().timestamp(),
                             manifest
                         );
@@ -340,7 +382,7 @@ impl Manifest {
                             .map(DepotEntry::V1)
                             .collect();
 
-                        depots.push(FileList::new(game_ids.first().unwrap().to_string(), files));
+                        depots.push(FileList::try_new(game_id.to_string(), files)?);
                     }
                 }
             }
@@ -362,24 +404,19 @@ impl Manifest {
                         continue;
                     }
 
-                    let galaxy_path = crate::utils::hash_to_galaxy_path(depot.manifest());
+                    let galaxy_path = crate::utils::try_hash_to_galaxy_path(depot.manifest())?;
                     let url = format!("{}/content-system/v2/meta/{}", GOG_CDN, galaxy_path);
                     let response = reqwest_exponential_backoff(reqwest_client.get(url))
                         .await
                         .map_err(request_error)?;
-                    let compressed_manifest = response.bytes().await.map_err(request_error)?;
-
-                    let mut zlib = ZlibDecoder::new(&compressed_manifest[..]);
-                    let mut buffer = Vec::new();
-
-                    zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+                    let buffer = crate::utils::read_zlib_response_capped(response).await?;
 
                     let json_data: v2::DepotDetails =
                         serde_json::from_slice(&buffer).map_err(serde_error)?;
                     let (entries, sfc) = json_data.depot.dissolve();
                     let entries = entries.into_iter().map(DepotEntry::V2).collect();
-                    let mut f_list = FileList::new(depot.product_id().to_owned(), entries);
-                    f_list.sfc = sfc;
+                    let mut f_list = FileList::try_new(depot.product_id().to_owned(), entries)?;
+                    f_list.set_sfc(sfc)?;
                     depots.push(f_list);
                 }
             }
@@ -444,4 +481,195 @@ pub struct Endpoint {
 pub struct SizeInfo {
     pub disk_size: u64,
     pub download_size: u64,
+}
+
+fn invalid_manifest(msg: String) -> crate::errors::Error {
+    io_error(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))
+}
+
+fn validate_hex(value: &str, len: usize, what: &str) -> Result<(), crate::errors::Error> {
+    if value.len() != len || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid_manifest(format!("invalid {what}: {value:?}")));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_component(value: &str) -> Result<(), crate::errors::Error> {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains('\0')
+    {
+        return Err(invalid_manifest(format!("invalid component: {value:?}")));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_url_segment(value: &str) -> Result<(), crate::errors::Error> {
+    validate_component(value)?;
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(invalid_manifest(format!("invalid url segment: {value:?}")));
+    }
+    Ok(())
+}
+
+fn validate_relative_path(path: &str) -> Result<(), crate::errors::Error> {
+    if path.is_empty() || path.contains('\0') {
+        return Err(invalid_manifest(format!("invalid path: {path:?}")));
+    }
+    let normalized = path.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err(invalid_manifest(format!("absolute path: {path:?}")));
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(invalid_manifest(format!("drive path: {path:?}")));
+    }
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(invalid_manifest(format!("invalid path: {path:?}")));
+    }
+    for component in trimmed.split('/') {
+        if component.is_empty() || component == ".." {
+            return Err(invalid_manifest(format!("escaping path: {path:?}")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_link_target(link_path: &str, target: &str) -> Result<(), crate::errors::Error> {
+    if target.is_empty() || target.contains('\0') {
+        return Err(invalid_manifest(format!("invalid link target: {target:?}")));
+    }
+    let normalized = target.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err(invalid_manifest(format!(
+            "absolute link target: {target:?}"
+        )));
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(invalid_manifest(format!("drive link target: {target:?}")));
+    }
+    let link_normalized = link_path.replace('\\', "/");
+    let mut depth = link_normalized
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .count()
+        .saturating_sub(1);
+    for component in normalized.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                if depth == 0 {
+                    return Err(invalid_manifest(format!(
+                        "link target escapes root: {link_path:?} -> {target:?}"
+                    )));
+                }
+                depth -= 1;
+            }
+            _ => depth += 1,
+        }
+    }
+    Ok(())
+}
+
+fn validate_chunk(chunk: &v2::Chunk) -> Result<(), crate::errors::Error> {
+    validate_hex(chunk.md5(), 32, "chunk md5")?;
+    validate_hex(chunk.compressed_md5(), 32, "chunk compressed_md5")
+}
+
+fn validate_entry(entry: &DepotEntry) -> Result<(), crate::errors::Error> {
+    match entry {
+        DepotEntry::V1(v1::DepotEntry::File(f)) => {
+            validate_relative_path(f.path())?;
+            if !f.hash().is_empty() {
+                validate_hex(f.hash(), 32, "file hash")?;
+            }
+        }
+        DepotEntry::V1(v1::DepotEntry::Directory(d)) => {
+            validate_relative_path(d.path())?;
+        }
+        DepotEntry::V2(v2::DepotEntry::File(f)) => {
+            validate_relative_path(f.path())?;
+            if let Some(md5) = f.md5() {
+                validate_hex(md5, 32, "file md5")?;
+            }
+            if let Some(sha256) = f.sha256() {
+                validate_hex(sha256, 64, "file sha256")?;
+            }
+            for chunk in f.chunks() {
+                validate_chunk(chunk)?;
+            }
+        }
+        DepotEntry::V2(v2::DepotEntry::Directory(d)) => {
+            validate_relative_path(d.path())?;
+        }
+        DepotEntry::V2(v2::DepotEntry::Link(l)) => {
+            validate_relative_path(l.path())?;
+            validate_link_target(l.path(), l.target())?;
+        }
+        DepotEntry::V2(v2::DepotEntry::Diff(d)) => {
+            validate_relative_path(d.path_source())?;
+            validate_relative_path(d.path_target())?;
+            validate_hex(d.md5_source(), 32, "diff md5_source")?;
+            validate_hex(d.md5_target(), 32, "diff md5_target")?;
+            validate_hex(d.md5(), 32, "diff md5")?;
+            for chunk in d.chunks() {
+                validate_chunk(chunk)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod validate_tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths() {
+        assert!(validate_relative_path("a/b.txt").is_ok());
+        assert!(validate_relative_path("a/b/").is_ok());
+        assert!(validate_relative_path("../../evil").is_err());
+        assert!(validate_relative_path("a/../../evil").is_err());
+        assert!(validate_relative_path("..\\..\\evil").is_err());
+        assert!(validate_relative_path("/etc/passwd").is_err());
+        assert!(validate_relative_path("C:/evil").is_err());
+        assert!(validate_component("").is_err());
+        assert!(validate_component("12345").is_ok());
+        assert!(validate_component("../x").is_err());
+    }
+
+    #[test]
+    fn link_targets() {
+        assert!(validate_link_target("lib/link.so", "../libfoo.so").is_ok());
+        assert!(validate_link_target("link.so", "libfoo.so").is_ok());
+        assert!(validate_link_target("link.so", "../evil").is_err());
+        assert!(validate_link_target("lib/link.so", "../../evil").is_err());
+        assert!(validate_link_target("lib/link.so", "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn url_segments() {
+        assert!(validate_url_segment("1207658924").is_ok());
+        assert!(validate_url_segment("8fb0f61a-28c8-43fe-a63a-6538922e3086.json").is_ok());
+        assert!(validate_url_segment("123?x=1").is_err());
+        assert!(validate_url_segment("123#frag").is_err());
+        assert!(validate_url_segment("../x").is_err());
+        assert!(validate_url_segment("a b").is_err());
+    }
+
+    #[test]
+    fn empty_sfc_rejected() {
+        let sfc: v2::SmallFilesContainer = serde_json::from_str(r#"{"chunks":[]}"#).unwrap();
+        let mut list = FileList::try_new("123".to_string(), Vec::new()).unwrap();
+        assert!(list.set_sfc(Some(sfc)).is_err());
+    }
 }

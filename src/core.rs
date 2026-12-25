@@ -3,7 +3,7 @@ use crate::auth::types::Token;
 use crate::constants::{GALAXY_CLIENT_ID, GALAXY_CLIENT_SECRET};
 use crate::content_system::dependencies::{self, DependenciesManifest};
 use crate::content_system::types::{Build, BuildResponse, Manifest, Platform};
-use crate::errors::{maximum_retries_error, serde_error, zlib_error};
+use crate::errors::{maximum_retries_error, serde_error};
 use crate::library::types::GalaxyLibraryItem;
 use crate::user::types::UserData;
 use crate::utils::reqwest_exponential_backoff;
@@ -13,7 +13,6 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 
 #[derive(Clone)]
 pub enum CoreEvent {
@@ -51,14 +50,25 @@ impl Clone for Core {
     }
 }
 
+fn redirect_allowed(scheme: &str, previous: usize) -> bool {
+    scheme == "https" && previous < 10
+}
+
 impl Core {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(10))
             .no_gzip()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if redirect_allowed(attempt.url().scheme(), attempt.previous().len()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("refusing non-HTTPS or excessive redirect")
+                }
+            }))
             .build()
-            .unwrap();
+            .expect("failed to build HTTP client");
         let (tx, rx) = tokio::sync::broadcast::channel::<CoreEvent>(128);
 
         Self {
@@ -115,15 +125,12 @@ impl Core {
         client_id: &str,
         client_secret: &str,
     ) -> Result<Token, errors::Error> {
-        self.ensure_auth()?;
-        let galaxy_token = self.get_token(GALAXY_CLIENT_ID).unwrap();
+        let Some(galaxy_token) = self.get_token(GALAXY_CLIENT_ID) else {
+            return Err(errors::not_logged_in_error());
+        };
         match self.get_token(client_id) {
             Some(token) => {
-                log::debug!(
-                    "Found token for {}: {}",
-                    client_id,
-                    &token.access_token()[..4]
-                );
+                log::debug!("Found token for {}", client_id);
                 // Re-use existing token
                 let expires_in: i64 = (*token.expires_in()).into();
                 let current_time = Utc::now().timestamp();
@@ -183,7 +190,7 @@ impl Core {
     /// Finishes the auth flow, obtaining the token for [`GALAXY_CLIENT_ID`]  
     /// Previously stored tokens will be cleared
     pub async fn get_token_with_code(&self, code: String) -> errors::EmptyResult {
-        log::debug!("Requesting token with code {}", code);
+        log::debug!("Requesting token with code");
         let token = auth::get_token_with_code(&self.reqwest_client, &code).await?;
 
         {
@@ -286,21 +293,30 @@ impl Core {
     /// Get manifest for the build obtained with [`Core::get_builds`]
     pub async fn get_manifest(&self, build: &Build) -> Result<Manifest, errors::Error> {
         for endpoint in build.urls() {
-            let response =
-                reqwest_exponential_backoff(self.reqwest_client.get(endpoint.url())).await;
+            let Ok(endpoint_url) = crate::utils::validate_gog_https_url(endpoint.url()) else {
+                continue;
+            };
+            let response = reqwest_exponential_backoff(self.reqwest_client.get(endpoint_url)).await;
             if let Ok(res) = response {
                 if res.status().as_u16() != 200 {
                     continue;
                 }
-                if let Ok(data) = res.bytes().await {
+                if let Ok(data) = crate::utils::read_response_capped(
+                    res,
+                    crate::utils::MAX_DECOMPRESSED_MANIFEST_BYTES,
+                )
+                .await
+                {
                     if *build.generation() == 1 {
                         let manifest: Manifest =
                             serde_json::from_slice(&data).map_err(serde_error)?;
                         return Ok(manifest);
                     }
-                    let mut zlib = async_compression::tokio::bufread::ZlibDecoder::new(&data[..]);
-                    let mut buffer = Vec::new();
-                    zlib.read_to_end(&mut buffer).await.map_err(zlib_error)?;
+                    let buffer = crate::utils::read_zlib_capped(
+                        &data,
+                        crate::utils::MAX_DECOMPRESSED_MANIFEST_BYTES,
+                    )
+                    .await?;
                     let manifest: Manifest =
                         serde_json::from_slice(buffer.as_slice()).map_err(serde_error)?;
                     return Ok(manifest);
@@ -319,6 +335,13 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirect_policy_requires_https_and_caps_hops() {
+        assert!(redirect_allowed("https", 0));
+        assert!(!redirect_allowed("http", 0));
+        assert!(!redirect_allowed("https", 10));
+    }
 
     #[test]
     fn no_auth_panic() {

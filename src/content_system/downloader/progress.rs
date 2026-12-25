@@ -18,10 +18,9 @@ impl DownloadFileStatus {
     pub fn path_with_state(&self, path: &Path) -> Option<PathBuf> {
         match self {
             Self::Done | Self::PatchDownloaded => Some(path.to_path_buf()),
-            Self::Partial(_) | Self::Allocated => Some(PathBuf::from(format!(
-                "{}.download",
-                path.to_str().unwrap()
-            ))),
+            Self::Partial(_) | Self::Allocated => {
+                Some(crate::utils::append_path_suffix(path, ".download"))
+            }
 
             _ => None,
         }
@@ -73,7 +72,7 @@ impl Default for DownloadStateHeader {
     }
 }
 
-pub(crate) async fn load_chunk_state(state_file: &str) -> Result<FileDownloadState, crate::Error> {
+pub(crate) async fn load_chunk_state(state_file: &Path) -> Result<FileDownloadState, crate::Error> {
     let mut file = OpenOptions::new()
         .read(true)
         .open(state_file)
