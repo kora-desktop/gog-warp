@@ -37,7 +37,13 @@ pub(crate) async fn get_token_with_code(client: &Client, code: &str) -> Result<T
     let response = reqwest_exponential_backoff(client.get(url))
         .await
         .map_err(request_error)?;
-    let response = response.error_for_status().map_err(request_error)?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(request_error(format!(
+            "token exchange failed ({status}): {body}"
+        )));
+    }
     let new_token: Token = response.json().await.map_err(request_error)?;
     Ok(new_token)
 }
