@@ -27,7 +27,6 @@ url = "2.5.0"
 [build-dependencies]
 bindgen = "0.72"
 cc = "1.0.94"
-rand = "0.8.5"
 
 [features]
 default = ["downloader"]
