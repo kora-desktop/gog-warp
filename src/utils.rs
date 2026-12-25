@@ -107,9 +107,9 @@ pub async fn read_zlib_response_capped(
 
 pub fn validate_gog_https_url(raw: &str) -> Result<Url, crate::Error> {
     let url = Url::parse(raw).map_err(crate::errors::request_error)?;
-    let host_ok = url
-        .host_str()
-        .map_or(false, |h| h == "gog.com" || h.ends_with(".gog.com"));
+    let host_ok = url.host_str().map_or(false, |h| {
+        h == "gog.com" || h.ends_with(".gog.com") || h == "gcdn.co" || h.ends_with(".gcdn.co")
+    });
     if url.scheme() != "https"
         || !host_ok
         || !url.username().is_empty()
@@ -261,6 +261,9 @@ mod tests {
             validate_gog_https_url("https://content-system.gog.com/products/1/patches/x").is_ok()
         );
         assert!(validate_gog_https_url("https://gog.com/game/x").is_ok());
+        assert!(validate_gog_https_url("https://gog-cdn.gcdn.co/content-system/x").is_ok());
+        assert!(validate_gog_https_url("https://evilgcdn.co/x").is_err());
+        assert!(validate_gog_https_url("https://gcdn.co.evil.example/x").is_err());
         assert!(validate_gog_https_url("http://content-system.gog.com/x").is_err());
         assert!(validate_gog_https_url("https://evilgog.com/x").is_err());
         assert!(validate_gog_https_url("https://gog.com.evil.example/x").is_err());
