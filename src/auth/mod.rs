@@ -8,9 +8,14 @@ use reqwest::{Client, Url};
 // Utilities for authorization
 pub mod types;
 
-fn normalize_auth_code(code: &str) -> Option<&str> {
-    let code = code.trim();
-    (!code.is_empty()).then_some(code)
+fn normalize_auth_code(input: &str) -> Option<&str> {
+    let input = input.trim();
+    let code = match input.split_once("code=") {
+        Some((_, rest)) => rest.split(['&', '#']).next().unwrap_or(rest),
+        None => input,
+    }
+    .trim();
+    (!code.is_empty() && !code.contains("://")).then_some(code)
 }
 
 pub(crate) async fn get_token_with_code(client: &Client, code: &str) -> Result<Token, Error> {
@@ -79,5 +84,13 @@ mod tests {
     fn auth_code_is_trimmed_and_empty_rejected() {
         assert_eq!(normalize_auth_code("  abc\n"), Some("abc"));
         assert_eq!(normalize_auth_code(" \n"), None);
+        assert_eq!(
+            normalize_auth_code("https://embed.gog.com/on_login_success?origin=client&code=xyz\n"),
+            Some("xyz")
+        );
+        assert_eq!(
+            normalize_auth_code("https://login.gog.com/auth?response_type=code"),
+            None
+        );
     }
 }
