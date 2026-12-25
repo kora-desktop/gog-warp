@@ -28,7 +28,7 @@ async fn get_galaxy_library_page(
     if token.user_id().is_empty() {
         return Err(not_ready_error("empty user_id in token"));
     }
-    let mut url = Url::parse(&format!("{}/users/", GOG_GALAXY_LIBRARY)).map_err(request_error)?;
+    let mut url = Url::parse(&format!("{}/users", GOG_GALAXY_LIBRARY)).map_err(request_error)?;
     url.path_segments_mut()
         .map_err(|_| not_ready_error("invalid galaxy library base URL"))?
         .push(token.user_id())
